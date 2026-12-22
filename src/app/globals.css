@@ -5,26 +5,24 @@
   --font-mono: var(--font-plex-mono), ui-monospace, "SFMono-Regular", monospace;
   --font-caption: var(--font-atkinson), ui-sans-serif, system-ui, sans-serif;
 
-  --color-accent: #ff7a00;
-  --color-accent-soft: #ff8266;
+  --color-accent: var(--orange);
+  --color-accent-soft: var(--orange-hover);
   --color-panel: #0f0f0f;
   --color-line: rgba(255, 255, 255, 0.18);
 }
 
 @layer base {
   :root {
-    color-scheme: dark;
     --hold: 0;
   }
 
   html {
-    background: #000;
     -webkit-text-size-adjust: 100%;
     scroll-behavior: smooth;
   }
 
   body {
-    @apply bg-black font-sans text-white antialiased;
+    @apply font-sans antialiased;
     text-rendering: optimizeLegibility;
   }
 
@@ -67,35 +65,6 @@
   position: relative;
   border: 1px solid rgba(255, 255, 255, 0.72);
   background: rgba(15, 15, 15, 0.94);
-}
-
-/* Matte app surfaces use flat fills and restrained edges instead of glow. */
-[data-theme="matte"] {
-  --color-accent: #dda873;
-  --color-accent-soft: #edc394;
-}
-
-[data-theme="matte"] .pixel-panel {
-  border-color: #30302f;
-  background: #111110;
-  box-shadow: none;
-}
-
-[data-theme="matte"] .pixel-corner {
-  border-color: #3a3937;
-  background: #080808;
-}
-
-/* Covers backdrop-blur-sm / -[2px] too: blurring over live video re-runs
-   every camera frame. */
-[data-theme="matte"] [class*="backdrop-blur"] {
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-}
-
-[data-theme="matte"] .hold-ring {
-  filter: none;
-  transition: none;
 }
 
 .pixel-corner {
@@ -496,12 +465,12 @@
 }
 
 ::-webkit-scrollbar-track {
-  background: #000;
+  background: var(--page);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.2);
-  border: 2px solid #000;
+  background: var(--outline);
+  border: 2px solid var(--page);
 }
 
 ::-webkit-scrollbar-thumb:hover {

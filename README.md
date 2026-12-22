@@ -1,6 +1,12 @@
 # AirSign
 
-**Sign in the air. Hear it out loud. Learn ASL while you play.**
+**Speak individual signs and read replies in the same conversation.**
+
+Open `/` or `/app` for Live conversation. Ask the signer before starting the camera. Use **250 signs** to search the supported vocabulary. Sign one word at a time and briefly lower your hands to repeat it. This model cannot translate continuous ASL grammar.
+
+Review or edit the draft, then press **Speak**. Optional **Auto-speak** plays strong matches immediately when the draft is empty. Recognition can be wrong. **Listen** captions English replies where browser speech recognition is available. **Type reply** works without a microphone. **Expand** enlarges captions and turns off the camera while open. **End** clears the current session.
+
+Open `/app?mode=alphabet` for practice, `/app?mode=custom` for personal gestures, and `/app?mode=starter` for the gesture studio.
 
 AirSign is a browser app that turns hand signs and gestures into spoken words. Point your camera at your hands, hold a sign for a moment, and AirSign speaks it in a natural voice. Everything about your video stays on your device.
 
@@ -62,7 +68,7 @@ Also included:
 
 ## Privacy
 
-**Your video never leaves your browser.** Hand tracking, sign recognition and your custom gestures all run on your device. Only the text you choose to speak is sent to the server to be turned into audio. Your settings and recorded gestures are saved in your own browser.
+**Your video never leaves your browser.** Live conversation uses browser voice services that may process text or audio online. Its history holds up to 100 messages in memory. The separate studio stores settings and recorded gestures in your browser and uses ElevenLabs for spoken text and starter phrase preloading when configured.
 
 ---
 
@@ -107,7 +113,7 @@ cp .env.example .env.local   # add your own keys
 npm run dev                  # open http://localhost:3000
 ```
 
-Add `ELEVENLABS_API_KEY` to `.env.local` to turn on the voice. Without it, the app still recognizes signs and fills the sentence strip, and `/api/speak` returns a clear 503. Optionally set `ELEVENLABS_VOICE_WARM`, `ELEVENLABS_VOICE_CALM` and `ELEVENLABS_VOICE_ENERGETIC` to your own voice IDs.
+Live conversation needs no API key. Add `ELEVENLABS_API_KEY` to `.env.local` for studio voices. Optionally set `ELEVENLABS_VOICE_WARM`, `ELEVENLABS_VOICE_CALM` and `ELEVENLABS_VOICE_ENERGETIC` to your own voice IDs.
 
 Camera and microphone access need HTTPS or `localhost`.
 
@@ -116,7 +122,6 @@ Other commands: `npm test` (unit tests), `npm run typecheck`, `npm run build`.
 ## Status
 
 - Working: landing page, `/app` workspace, one- and two-hand tracking, quick phrases and two-hand combos, ASL alphabet (kNN and pretrained), ASL numbers, ASL words, custom gestures (pose and motion), practice drill, sentence strip, reply captions, keyboard fallback, and ElevenLabs speech.
-- `npm test` passes: 70 tests in 13 files.
 - Not built yet: Gemini gist and the n8n help alert. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Repository map
@@ -125,7 +130,7 @@ Other commands: `npm test` (unit tests), `npm run typecheck`, `npm run build`.
 docs/            spec, architecture, design, roadmap, research, per-person tasks
 public/          ASL landmark data, reference charts, self-hosted wasm and models (generated)
 scripts/         asset setup
-src/app/         routes: landing (/), workspace (/app), API (/api/speak)
+src/app/         routes: conversation (/ and /app), studio (/app?mode=starter), about (/about), API (/api/speak)
 src/components/  camera panel, hold ring, sentence strip, captions, practice, landing UI
 src/engine/      camera, MediaPipe, hand tracker, stabilizer, ASL classifiers, custom gestures
 src/voice/       text-to-speech hook with audio cache

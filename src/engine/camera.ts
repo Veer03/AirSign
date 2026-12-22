@@ -101,7 +101,13 @@ export async function startCamera(
   video.muted = true;
   video.playsInline = true;
 
-  await video.play();
+  try {
+    await video.play();
+  } catch (error) {
+    stream.getTracks().forEach((track) => track.stop());
+    if (video.srcObject === stream) video.srcObject = null;
+    throw error;
+  }
 
   if (!video.videoWidth) {
     await new Promise<void>((resolve) => {
