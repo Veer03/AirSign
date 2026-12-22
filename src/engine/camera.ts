@@ -76,18 +76,29 @@ export async function startCamera(
     );
   }
 
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: false,
-    video: {
-      // Keep the source at the tracker’s useful working size on phones. An
-      // ideal-only request can still return full sensor resolution on mobile.
-      facingMode: { ideal: facing },
-      width: { ideal: size.width, max: size.width },
-      height: { ideal: size.height, max: size.height },
-      // Request smooth 30–40 fps capture where the camera supports it.
-      frameRate: { ideal: 35, max: 40 },
-    },
-  });
+  const preferred = {
+    facingMode: { ideal: facing },
+    width: { ideal: size.width },
+    height: { ideal: size.height },
+    frameRate: { ideal: 30 },
+  };
+  let stream: MediaStream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: {
+        ...preferred,
+        width: { ...preferred.width, max: size.width },
+        height: { ...preferred.height, max: size.height },
+        frameRate: { ...preferred.frameRate, max: 40 },
+      },
+    });
+  } catch (error) {
+    // Fixed-format cameras can reject even a valid maximum. Only relax
+    // constraints on that specific error, never retry a permission denial.
+    if (isCancelled() || (error as DOMException)?.name !== "OverconstrainedError") throw error;
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: preferred });
+  }
 
   // React StrictMode mounts effects twice in dev. If this request was
   // superseded while the permission prompt was open, release the stream
