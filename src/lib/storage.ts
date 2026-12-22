@@ -105,7 +105,7 @@ export async function setCachedAudio(text: string, voice: string, blob: Blob): P
   }
 }
 
-export async function loadCustomGestures(): Promise<StoredCustomGesture[]> {
+export async function loadCustomGestures(): Promise<StoredCustomGesture[] | null> {
   try {
     const stored = await get<unknown[]>(CUSTOM_GESTURES_KEY, appStore);
     if (!Array.isArray(stored)) return [];
@@ -150,14 +150,16 @@ export async function loadCustomGestures(): Promise<StoredCustomGesture[]> {
     }
     return gestures;
   } catch {
-    return [];
+    // Never treat a failed read as an empty library that is safe to overwrite.
+    return null;
   }
 }
 
-export async function saveCustomGestures(gestures: StoredCustomGesture[]): Promise<void> {
+export async function saveCustomGestures(gestures: StoredCustomGesture[]): Promise<boolean> {
   try {
     await set(CUSTOM_GESTURES_KEY, gestures, appStore);
+    return true;
   } catch {
-    // Private mode / quota — gestures still work for the session.
+    return false;
   }
 }

@@ -5,6 +5,7 @@ import { Camera, CameraOff, RotateCcw, ShieldCheck } from "lucide-react";
 import type { GestureEvent, HandCandidate } from "@/lib/contracts";
 import { makeSignEvent } from "@/lib/starter-phrases";
 import { useGestures, type AlphabetModel, type SignLock } from "@/engine/useGestures";
+import { CUSTOM_MAX_GAP_MS } from "@/engine/custom-gesture-store";
 import { useAslWords } from "@/engine/useAslWords";
 import { glossToText, type WordGuess } from "@/engine/asl-classifier";
 import { saveDelegate, savedDelegate, type Delegate } from "@/engine/delegate";
@@ -62,17 +63,12 @@ export function CameraPanel(props: CameraPanelProps) {
 const MODES = ["starter", "words", "alphabet", "numbers", "custom"] as const;
 type Mode = (typeof MODES)[number];
 const MODE_LABELS: Record<Mode, string> = {
-  starter: "starter phrases",
+  starter: "Phrases",
   words: "ASL words",
-  alphabet: "A–Z letters",
-  numbers: "ASL numbers",
+  alphabet: "Letters",
+  numbers: "Numbers",
   custom: "Custom",
 };
-const MODE_GROUPS = [
-  { label: "Quick phrases", modes: ["starter"] as const },
-  { label: "ASL recognition", modes: ["words", "alphabet", "numbers"] as const },
-  { label: "Your gestures", modes: ["custom"] as const },
-] as const;
 
 function sideTag(side: HandCandidate["side"]) {
   if (side === "left") return "L";
@@ -122,7 +118,7 @@ function CameraSurface({
   const captureFramesRef = useRef<Landmark[][][]>([]);
   const captureTimesRef = useRef<number[]>([]);
   const captureRecordingUntilRef = useRef<number | null>(null);
-  const lastCaptureRequestRef = useRef(0);
+  const lastCaptureRequestRef = useRef(captureRequestId);
   const CAPTURE_MOTION_MS = 2200;
 
   // Practice drill letters are checked with the pretrained classifier.
@@ -205,33 +201,30 @@ function CameraSurface({
   const custom = mode === "custom";
 
   useEffect(() => {
-    if (!custom) {
+    if (!custom || !enabled) {
+      if (captureCountdown !== null || captureRecording) {
+        onCustomCaptureStatus?.({ state: "idle", message: "Recording cancelled." });
+      }
+      latestLandmarksRef.current = null;
       setCaptureCountdown(null);
       setCaptureRecording(false);
       captureFramesRef.current = [];
       captureTimesRef.current = [];
       captureRecordingUntilRef.current = null;
     }
-  }, [custom]);
-
-  const cloneHands = (hands: Landmark[][]) => hands.map((hand) => hand.map((p) => ({ ...p })));
+  }, [custom, enabled, captureCountdown, captureRecording, onCustomCaptureStatus]);
 
   const handleCaptureFrame = useCallback(
     (hands: Landmark[][] | null) => {
-      const cloned = hands && hands.length > 0 ? cloneHands(hands) : null;
-      latestLandmarksRef.current = cloned;
+      // useGestures already snapshots landmarks for each video frame.
+      latestLandmarksRef.current = hands;
       if (!custom || !captureRecording) return;
       const now = performance.now();
-      if (cloned) {
+      if (hands?.length) {
         // Timestamps keep the saved motion at its real speed even when the
         // tracker drops blurred frames mid-movement.
-        captureFramesRef.current.push(cloned);
+        captureFramesRef.current.push(hands);
         captureTimesRef.current.push(now);
-        // Room for the full 2.2 s at up to 40 fps, so the start isn't dropped.
-        if (captureFramesRef.current.length > 100) {
-          captureFramesRef.current.shift();
-          captureTimesRef.current.shift();
-        }
       }
       const until = captureRecordingUntilRef.current;
       if (until && now >= until) {
@@ -241,8 +234,8 @@ function CameraSurface({
         const times = captureTimesRef.current;
         captureFramesRef.current = [];
         captureTimesRef.current = [];
-        if (frames.length === 0) {
-          onCustomCaptureStatus?.({ state: "error", message: "No hands detected while recording. Show 1 or 2 hands and try again." });
+        if (!frames.length || until - times[times.length - 1] > CUSTOM_MAX_GAP_MS) {
+          onCustomCaptureStatus?.({ state: "error", message: "Tracking ended early. Keep your hands visible until recording finishes." });
           return;
         }
         onCustomCaptureStatus?.({ state: "capturing", message: "Saving gesture…" });
@@ -268,7 +261,7 @@ function CameraSurface({
   }, [captureRequestId, custom, enabled, onCustomCaptureStatus]);
 
   useEffect(() => {
-    if (captureCountdown === null) return;
+    if (!custom || !enabled || captureCountdown === null) return;
     if (captureCountdown <= 0) {
       setCaptureCountdown(null);
       const current = latestLandmarksRef.current;
@@ -277,7 +270,7 @@ function CameraSurface({
         return;
       }
       const startedAt = performance.now();
-      captureFramesRef.current = [cloneHands(current)];
+      captureFramesRef.current = [current];
       captureTimesRef.current = [startedAt];
       captureRecordingUntilRef.current = startedAt + CAPTURE_MOTION_MS;
       setCaptureRecording(true);
@@ -290,7 +283,19 @@ function CameraSurface({
       if (next > 0) onCustomCaptureStatus?.({ state: "countdown", message: `Hold your gesture steady… ${next}` });
     }, 1000);
     return () => window.clearTimeout(timer);
-  }, [captureCountdown, onCustomCaptureStatus]);
+  }, [captureCountdown, custom, enabled, onCustomCaptureStatus]);
+
+  useEffect(() => {
+    if (!captureRecording) return;
+    // A stopped camera won't deliver a final frame to finish the recording.
+    const timer = window.setTimeout(() => {
+      if (captureRecordingUntilRef.current === null) return;
+      captureRecordingUntilRef.current = null;
+      setCaptureRecording(false);
+      onCustomCaptureStatus?.({ state: "error", message: "Camera interrupted. Try recording again." });
+    }, CAPTURE_MOTION_MS + 500);
+    return () => window.clearTimeout(timer);
+  }, [captureRecording, onCustomCaptureStatus]);
 
   // CPU/GPU toggle: saved in localStorage; switching rebuilds the models by
   // remounting this surface (same path as "Try again").
@@ -344,6 +349,7 @@ function CameraSurface({
     alphabetModel,
     numberMode,
     customMode: custom,
+    capturing: captureCountdown !== null || captureRecording || captureRequestId !== lastCaptureRequestRef.current,
     customConfidence,
     customGestures,
     onCaptureFrame: handleCaptureFrame,
@@ -394,52 +400,38 @@ function CameraSurface({
                     : runtime.state}
           </span>
         </div>
-        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:gap-3">
-          <div className="order-first flex w-full flex-wrap gap-2 sm:order-none" aria-label="Recognition modes">
-            {MODE_GROUPS.map((group) => (
-              <div key={group.label} className="flex min-w-0 items-center border border-white/25" role="group" aria-label={group.label}>
-                <span className="label label-title shrink-0 px-2 !text-[8px]">{group.label}</span>
-                {group.modes.map((value) => (
-                  <button
-                    key={value}
-                    type="button"
-                    aria-pressed={mode === value}
-                    onClick={() => {
-                      // Opening the Alphabet tab always starts on the pretrained model.
-                      if (value === "alphabet") setAlphabetModel("pretrained");
-                      switchMode(value);
-                    }}
-                    className={cn(
-                      "label whitespace-nowrap px-2 py-2 transition sm:px-2 sm:py-1",
-                      mode === value ? "bg-white/15 !text-white" : "hover:!text-white",
-                    )}
-                  >
-                    {MODE_LABELS[value]}
-                  </button>
-                ))}
-              </div>
+        <div className="recognition-tools">
+          <div className="mode-options" role="group" aria-label="Recognition modes">
+            {MODES.map(value => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={mode === value}
+                onClick={() => {
+                  if (value === "alphabet") setAlphabetModel("pretrained");
+                  switchMode(value);
+                }}
+              >
+                {MODE_LABELS[value]}
+              </button>
             ))}
           </div>
           {alphabetMode ? (
-            <div className="flex items-center gap-2 border border-white/20 px-2 py-1" role="group" aria-label="A–Z classifier">
-              <span className="label label-title !text-[8px]">A–Z model</span>
+            <div role="group" aria-label="A–Z classifier">
+              <span className="label px-2">Model</span>
               {(["knn", "pretrained"] as const).map((model) => (
                 <button
                   key={model}
                   type="button"
                   aria-pressed={alphabetModel === model}
                   onClick={() => setAlphabetModel(model)}
-                  className={cn(
-                    "label px-2 py-1 !text-[8px] transition",
-                    alphabetModel === model ? "bg-white/15 !text-white" : "hover:!text-white",
-                  )}
                 >
-                  {model === "knn" ? "dataset" : "pretrained"}
+                  {model === "knn" ? "Dataset" : "Pretrained"}
                 </button>
               ))}
             </div>
           ) : null}
-          <div className="flex border border-white/25" role="group" aria-label="Processing">
+          <div role="group" aria-label="Processing">
             {(["GPU", "CPU"] as const).map((value) => {
               const active = (delegateChoice ?? runtime.delegate ?? "GPU") === value;
               return (
@@ -449,9 +441,8 @@ function CameraSurface({
                   aria-pressed={active}
                   title={value === "CPU" ? "Use if tracking is slow or labels look wrong" : "Faster when hardware acceleration works"}
                   onClick={() => (active ? undefined : switchDelegate(value))}
-                  className={cn("label px-2.5 py-2 transition sm:px-2 sm:py-1", active ? "bg-white/15 !text-white" : "hover:!text-white")}
                 >
-                  {value.toLowerCase()}
+                  {value}
                 </button>
               );
             })}
@@ -477,7 +468,7 @@ function CameraSurface({
         </div>
       </div>
 
-      <div className="relative aspect-[3/4] w-full overflow-hidden bg-black sm:aspect-video">
+      <div className={cn("relative aspect-[3/4] w-full overflow-hidden bg-black sm:aspect-video", enabled && "camera-preview")}>
         <div className="absolute inset-0 overflow-hidden">
           <div
             ref={stageRef}
@@ -502,9 +493,9 @@ function CameraSurface({
         <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_55%,rgba(0,0,0,0.55))]" />
 
         {!enabled ? (
-          <div className="absolute inset-0 z-30 grid place-items-center bg-black/70 p-6 backdrop-blur-[2px]">
+          <div className="camera-idle absolute inset-0 z-30 grid place-items-center p-6">
             <div className="max-w-sm text-center">
-              <div className="mx-auto mb-4 grid h-14 w-14 place-items-center border border-white/40">
+              <div className="camera-symbol mx-auto mb-4 grid h-14 w-14 place-items-center">
                 <Camera className="h-6 w-6" />
               </div>
               <h2 className="text-lg font-medium">Turn on the camera</h2>
@@ -527,7 +518,7 @@ function CameraSurface({
               >
                 <Camera className="h-4 w-4" /> Enable camera
               </button>
-              <p className="label mt-4 !text-[9px]">
+              <p className="label mt-4 !text-xs">
                 {custom ? "use Capture in the Custom panel" : alphabetMode ? "A–Z keys also work" : numberMode ? "Hold the pose to speak the number" : "or press keys 1–9"}
               </p>
             </div>
@@ -570,7 +561,7 @@ function CameraSurface({
         {enabled && ready && !words ? (
           <>
             <div className="absolute left-2 top-2 z-10 sm:left-4 sm:top-4">
-              <span className="label flex items-center gap-2 bg-black/60 px-2 py-1 !text-[9px] backdrop-blur">
+              <span className="label flex items-center gap-2 bg-black/60 px-2 py-1 !text-xs backdrop-blur">
                 <span
                   className={cn(
                     "h-1.5 w-1.5 rounded-full",
@@ -599,7 +590,7 @@ function CameraSurface({
 
             {handCount > 0 ? (
               <div className="absolute right-2 top-2 z-10 min-w-[9rem] space-y-1.5 sm:right-4 sm:top-4 sm:min-w-[10rem] border border-white/30 bg-black/70 px-3 py-2 backdrop-blur">
-                <p className="label !text-[8px]">
+                <p className="label !text-xs">
                   {runtime.combo ? "two-hand match" : "live candidate"}
                 </p>
 
@@ -623,7 +614,7 @@ function CameraSurface({
                     >
                       {hand.label}
                     </span>
-                    <span className="label !text-[8px]">
+                    <span className="label !text-xs">
                       {Math.round(hand.confidence * 100)}%
                     </span>
                   </div>
@@ -632,14 +623,14 @@ function CameraSurface({
                 {runtime.combo ? (
                   <div className="border-t border-white/20 pt-1.5">
                     <p className="text-sm font-medium text-accent">{runtime.combo.phrase}</p>
-                    <p className="label !text-[8px]">
+                    <p className="label !text-xs">
                       {runtime.combo.label} · 2H
                     </p>
                   </div>
                 ) : sign ? (
                   <div className="border-t border-white/20 pt-1.5">
                     <p className="text-sm font-medium">{sign.phrase}</p>
-                    <p className="label !text-[8px]">
+                    <p className="label !text-xs">
                       {sign.label} · {sign.hands === 2 ? "2H" : sideTag(sign.side ?? "unknown")}
                     </p>
                     <div className="mt-1.5 h-1 w-full bg-white/15">
@@ -649,7 +640,7 @@ function CameraSurface({
                       />
                     </div>
                     {runtime.repeatWaitMs > 0 ? (
-                      <p className="label mt-1.5 !text-[8px] !text-accent">
+                      <p className="label mt-1.5 !text-xs !text-accent">
                         repeats in {(runtime.repeatWaitMs / 1000).toFixed(1)}s
                       </p>
                     ) : null}
@@ -664,7 +655,7 @@ function CameraSurface({
 
             {alphabetMode && practiceLetter ? (
               <div className="absolute bottom-2 left-2 z-10 max-w-[45%] border sm:bottom-4 sm:left-4 sm:max-w-none border-white/25 bg-black/75 px-3 py-2 backdrop-blur">
-                <p className="label !text-[8px]">practice letter {practiceLetter}</p>
+                <p className="label !text-xs">practice letter {practiceLetter}</p>
                 <p className={cn("mt-1 text-sm font-medium", sign?.label === practiceLetter ? "text-emerald-300" : "text-white")}>
                   {sign?.label === practiceLetter
                     ? "That’s it! Hold to lock it."
@@ -677,7 +668,7 @@ function CameraSurface({
 
             {numberMode && practiceNumber ? (
               <div className="absolute bottom-2 left-2 z-10 max-w-[45%] border sm:bottom-4 sm:left-4 sm:max-w-none border-white/25 bg-black/75 px-3 py-2 backdrop-blur">
-                <p className="label !text-[8px]">practice number {practiceNumber}</p>
+                <p className="label !text-xs">practice number {practiceNumber}</p>
                 <p className={cn("mt-1 text-sm font-medium", sign?.label === practiceNumber ? "text-emerald-300" : "text-white")}>
                   {sign?.label === practiceNumber
                     ? "That’s it! Hold to lock it."
@@ -710,7 +701,7 @@ function CameraSurface({
               armed={Boolean(sign)}
             />
 
-            <p className="label pointer-events-none absolute bottom-4 right-4 z-10 hidden bg-black/50 px-2 py-1 !text-[8px] backdrop-blur sm:block">
+            <p className="label pointer-events-none absolute bottom-4 right-4 z-10 hidden bg-black/50 px-2 py-1 !text-xs backdrop-blur sm:block">
               {custom
                 ? "custom gestures · this tab only"
                 : alphabetMode
@@ -737,7 +728,7 @@ function CameraSurface({
                   ? "Hold one static ASL number pose until the ring fills. Nothing is stored or uploaded."
                   : "Hold a pose for the ring to fill. One hand, or a matching pair. Nothing is stored or uploaded."}
         </p>
-        <p className="label !text-[9px]">
+        <p className="label !text-xs">
           {words
             ? "asl-signs · 250 words · always on"
             : custom
@@ -767,7 +758,7 @@ function AslOverlay({
   return (
     <>
       <div className="absolute left-2 top-2 z-10 sm:left-4 sm:top-4">
-        <span className="label flex items-center gap-2 bg-black/60 px-2 py-1 !text-[9px] backdrop-blur">
+        <span className="label flex items-center gap-2 bg-black/60 px-2 py-1 !text-xs backdrop-blur">
           <span
             className={cn("h-1.5 w-1.5 rounded-full", handsVisible > 0 ? "bg-emerald-400" : "bg-white/40")}
           />
@@ -775,13 +766,13 @@ function AslOverlay({
             ? "searching for hands"
             : `${handsVisible} hand${handsVisible > 1 ? "s" : ""} detected`}
         </span>
-        <span className="label mt-1.5 flex items-center gap-1.5 bg-black/60 px-2 py-1 !text-[9px] !text-accent backdrop-blur">
+        <span className="label mt-1.5 flex items-center gap-1.5 bg-black/60 px-2 py-1 !text-xs !text-accent backdrop-blur">
           <span className="h-1.5 w-1.5 rounded-full bg-accent pulse-dot" /> recording
         </span>
       </div>
 
       <div className="absolute right-2 top-2 z-10 w-[11rem] space-y-1.5 sm:right-4 sm:top-4 sm:w-[13rem] border border-white/30 bg-black/70 px-3 py-2 backdrop-blur">
-        <p className="label !text-[8px]">
+        <p className="label !text-xs">
           live top 3
         </p>
         {guesses
@@ -791,7 +782,7 @@ function AslOverlay({
                   <span className={cn("text-xs", index === 0 ? "font-medium text-white" : "text-white/60")}>
                     {guess.gloss}
                   </span>
-                  <span className="label !text-[8px]">{Math.round(guess.probability * 100)}%</span>
+                  <span className="label !text-xs">{Math.round(guess.probability * 100)}%</span>
                 </span>
                 <span className="mt-1 block h-1 w-full bg-white/15">
                   <span
@@ -805,7 +796,7 @@ function AslOverlay({
         <p className="text-[10px] leading-snug text-white/50">{message}</p>
       </div>
 
-      <p className="label pointer-events-none absolute bottom-4 right-4 z-10 hidden bg-black/50 px-2 py-1 !text-[8px] backdrop-blur sm:block">
+      <p className="label pointer-events-none absolute bottom-4 right-4 z-10 hidden bg-black/50 px-2 py-1 !text-xs backdrop-blur sm:block">
         asl-signs model · 250 words · may be wrong
       </p>
     </>

@@ -43,6 +43,7 @@ export function CustomGesturePanel({
         <span className="label label-title">Phrase to say</span>
         <input
           value={draftPhrase}
+          disabled={captureState === "countdown" || captureState === "capturing"}
           onChange={(event) => onDraftPhraseChange(event.target.value)}
           placeholder="e.g. I need water"
           maxLength={80}

@@ -9,6 +9,7 @@ export type CustomGestureMatch = {
   label: string;
   hands: 1 | 2;
   confidence: number;
+  motion: boolean;
 };
 
 const SAMPLE_FRAMES = 16;
@@ -60,7 +61,7 @@ const TRIM_PEAK_SHARE = 0.2;
 type Sequence = Float32Array[]; // normalized frames
 type TimedFrame = { v: Float32Array; t: number; scale: number };
 type MotionTemplate = { frames: Sequence; durationMs: number; excursion: number };
-type LiveMotion = { frames: Sequence; scale: number; excursion: Float32Array };
+type LiveMotion = { frames: Sequence; scale: number; excursion: Float32Array; maxExcursion: number };
 
 function cloneHand(points: Landmark[]): Landmark[] {
   return points.map((p) => ({ x: p.x, y: p.y, z: p.z }));
@@ -152,15 +153,6 @@ function keepModalHands<T extends { length: number }>(frames: T[]): T[] {
   return frames.filter((f) => f.length === modalLen);
 }
 
-function normalizeRecordedFrames(frames: Landmark[][][], mirror: boolean): Sequence | null {
-  const normalized = frames
-    .map((hands) => normalizeFrameHands(hands, mirror))
-    .filter((frame): frame is Float32Array => frame !== null);
-  if (normalized.length === 0) return null;
-  const filtered = keepModalHands(normalized);
-  return filtered.length > 0 ? filtered : null;
-}
-
 /** Normalized frames with timestamps and palm size; `splitGaps` keeps only the latest unbroken run. */
 function normalizeTimedFrames(
   frameHands: Landmark[][][],
@@ -178,17 +170,17 @@ function normalizeTimedFrames(
     out.push({ v, t: typeof t === "number" && Number.isFinite(t) ? t : index * DEFAULT_FRAME_MS, scale });
   });
   if (out.length === 0) return null;
-  const modalLen = keepModalHands(out.map((f) => f.v))[0]?.length;
-  let frames = out.filter((frame) => frame.v.length === modalLen);
-  if (frames.length === 0) return null;
   if (splitGaps) {
-    let start = 0;
-    for (let k = 1; k < frames.length; k += 1) {
-      if (frames[k].t - frames[k - 1].t > CUSTOM_MAX_GAP_MS) start = k;
+    let start = out.length - 1;
+    while (start > 0) {
+      const gap = out[start].t - out[start - 1].t;
+      if (gap <= 0 || gap > CUSTOM_MAX_GAP_MS || out[start].v.length !== out[start - 1].v.length) break;
+      start--;
     }
-    frames = frames.slice(start);
+    return out.slice(start);
   }
-  return frames;
+  const modalLen = keepModalHands(out.map((f) => f.v))[0]?.length;
+  return out.filter((frame) => frame.v.length === modalLen);
 }
 
 /**
@@ -323,14 +315,16 @@ function liveMotion(timed: TimedFrame[]): LiveMotion | null {
   const n = frames.length;
   // excursion[s * n + j] = furthest any frame in s..j got from frame s.
   const excursion = new Float32Array(n * n);
+  let maxExcursion = 0;
   for (let s = 0; s < n; s += START_STEP) {
     let furthest = 0;
     for (let j = s + 1; j < n; j += 1) {
       furthest = Math.max(furthest, frameDelta(frames[s], frames[j], scale));
       excursion[s * n + j] = furthest;
     }
+    maxExcursion = Math.max(maxExcursion, furthest);
   }
-  return { frames, scale, excursion };
+  return { frames, scale, excursion, maxExcursion };
 }
 
 /**
@@ -346,6 +340,9 @@ function matchMotion(live: LiveMotion, template: MotionTemplate): { avg: number;
   if (m === 0 || n < 2 || live.frames[0].length !== tpl[0].length) return null;
   const features = tpl[0].length;
   const twoHands = features === 126;
+  const needed = Math.max(MIN_MOTION_EXCURSION, template.excursion * MIN_MOTION_COVERAGE);
+  const minSpan = Math.max(2, Math.round(template.durationMs / FASTEST_SPEEDUP / LIVE_STEP_MS) + 1);
+  if (n < minSpan || live.maxExcursion < needed) return null;
 
   // Handshape cost does not depend on the start, so compute it once.
   const shape = new Float64Array(m * n);
@@ -366,17 +363,34 @@ function matchMotion(live: LiveMotion, template: MotionTemplate): { avg: number;
     }
   }
 
-  const minSpan = Math.max(2, Math.round(template.durationMs / FASTEST_SPEEDUP / LIVE_STEP_MS) + 1);
   const maxSpan = Math.max(minSpan, Math.round((template.durationMs * SLOWEST_SLOWDOWN) / LIVE_STEP_MS) + 1);
-  const needed = Math.max(MIN_MOTION_EXCURSION, template.excursion * MIN_MOTION_COVERAGE);
   const k = TRAJECTORY_WEIGHT / live.scale;
+  // A return to the starting pose must not count as another forward stroke.
+  // Project each frame onto the recorded displacement. Loops (e.g. a wave)
+  // have little net displacement, so rely on their full path instead.
+  const direction = tpl[m - 1].map((value, d) => value - tpl[0][d]);
+  const lengthSquared = direction.reduce((sum, v) => sum + v * v, 0);
+  const directed = lengthSquared > 0 && Math.sqrt(lengthSquared) >= template.excursion * 0.6;
+  const progress = directed ? live.frames.map((frame) => {
+    let dot = 0;
+    for (let d = 0; d < features; d++) {
+      dot += direction[d] * frame[d] * (d % 63 < 2 ? k : 1);
+    }
+    return dot / lengthSquared;
+  }) : null;
   const cost = new Float64Array(m * n);
   const steps = new Uint16Array(m * n);
   const worst = new Float64Array(m * n);
   let best: { avg: number; max: number } | null = null;
 
   for (let s = 0; s + minSpan <= n; s += START_STEP) {
-    const end = Math.min(n, s + maxSpan);
+    let end = Math.min(n, s + maxSpan);
+    // No alignment can end beyond the last frame with enough forward progress.
+    if (progress) {
+      while (end >= s + minSpan && progress[end - 1] - progress[s] < 0.65) end--;
+      if (end < s + minSpan) continue;
+    }
+    if (live.excursion[s * n + end - 1] < needed) continue;
     const origin = live.frames[s];
     for (let j = s; j < end; j += 1) {
       const b = live.frames[j];
@@ -418,6 +432,7 @@ function matchMotion(live: LiveMotion, template: MotionTemplate): { avg: number;
     for (let j = s + minSpan - 1; j < end; j += 1) {
       // A held pose can't stand in for a movement.
       if (live.excursion[s * n + j] < needed) continue;
+      if (progress && progress[j] - progress[s] < 0.65) continue;
       const idx = (m - 1) * n + j;
       const avg = cost[idx] / steps[idx];
       if (!best || avg < best.avg) best = { avg, max: worst[idx] };
@@ -500,7 +515,15 @@ export function prepareCustomCapture(frameHands: Landmark[][][], times?: number[
   if (!timed) return null;
   const modalLen = timed[0].v.length;
   const hands: 1 | 2 = modalLen === 126 ? 2 : 1;
-  if (timed.length === 1) return { hands, frames: [Array.from(timed[0].v)] };
+  // Don't interpolate a gesture from isolated sightings or a tracking outage.
+  if (timed.length < 8 || timed[timed.length - 1].t - timed[0].t < 400) return null;
+  if (times && (times.length !== frameHands.length || !times.every(Number.isFinite))) return null;
+  if (times && (timed[0].t - times[0] > CUSTOM_MAX_GAP_MS ||
+      times[times.length - 1] - timed[timed.length - 1].t > CUSTOM_MAX_GAP_MS)) return null;
+  for (let i = 1; i < timed.length; i++) {
+    const gap = timed[i].t - timed[i - 1].t;
+    if (gap <= 0 || gap > CUSTOM_MAX_GAP_MS) return null;
+  }
 
   // Judge motion on the movement itself: averaged over the whole 2.2 s
   // recording, a quick flick between long holds looked like a still pose and
@@ -581,21 +604,21 @@ export function classifyCustomGesture(
   times?: number[],
 ): CustomGestureMatch | null {
   if (!frameHands || frameHands.length === 0 || gestures.length === 0) return null;
-  const normal = normalizeRecordedFrames(frameHands, false);
-  const mirrored = normalizeRecordedFrames(frameHands, true);
-  if (!normal && !mirrored) return null;
-  const candidates = [normal, mirrored].filter((s): s is Sequence => s !== null);
-  const inputHands: 1 | 2 = candidates[0][0].length === 126 ? 2 : 1;
-  const staticCandidates = candidates.map((candidate) =>
-    relativeTrajectory(resampleSequence(candidate, SAMPLE_FRAMES)),
-  );
+  const candidates = [false, true]
+    .map((mirror) => normalizeTimedFrames(frameHands, times, mirror, true))
+    .filter((frames): frames is TimedFrame[] => frames !== null);
+  if (!candidates.length || !frameHands[frameHands.length - 1]?.length) return null;
+  const inputHands: 1 | 2 = candidates[0][0].v.length === 126 ? 2 : 1;
+  // A held pose should reflect the current handshape, even after a long motion.
+  const staticCandidates = candidates
+    .map((candidate) => relativeTrajectory(resampleSequence(candidate.slice(-8).map((frame) => frame.v), SAMPLE_FRAMES)))
+    .filter((candidate) => motionAmount(candidate) <= INPUT_STATIC_MOTION);
 
   // Built only when a motion gesture is checked.
   let liveCandidates: LiveMotion[] | null = null;
   const motionCandidates = () => {
-    liveCandidates ??= [false, true]
-      .map((mirror) => normalizeTimedFrames(frameHands, times, mirror, true))
-      .map((timed) => (timed ? liveMotion(timed) : null))
+    liveCandidates ??= candidates
+      .map(liveMotion)
       .filter((live): live is LiveMotion => live !== null);
     return liveCandidates;
   };
@@ -616,8 +639,6 @@ export function classifyCustomGesture(
     } else {
       for (const candidate of staticCandidates) {
         if (candidate[0].length !== sample[0].length) continue;
-        // Static captures require a near-static live pose to avoid matching random mid-motion hands.
-        if (motionAmount(candidate) > INPUT_STATIC_MOTION) continue;
         const d = sequenceDistance(candidate, sample);
         if (!chosen || d.avg < chosen.avg) chosen = d;
       }
@@ -645,5 +666,5 @@ export function classifyCustomGesture(
 
   const confidence = Math.max(0, Math.min(0.99, 1 - best.avg / (clearDistance * confidenceScale)));
   if (confidence < minConfidence) return null;
-  return { id: best.id, label: best.label, hands: best.hands, confidence };
+  return { id: best.id, label: best.label, hands: best.hands, confidence, motion: best.motion };
 }

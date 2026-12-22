@@ -1,0 +1,163 @@
+:root {
+  color-scheme: light;
+  --page: #faf9f6;
+  --surface: #fff;
+  --raised: #f6f4f0;
+  --ink: #211f1c;
+  --dim: #605950;
+  --edge: #e6e1da;
+  --outline: #d5cec5;
+  --orange: #ff831f;
+  --orange-hover: #ff973f;
+  --on-orange: #241609;
+  --accent-ink: #a33d00;
+  --tint: #fff2e4;
+  --tint-edge: #f6d8b9;
+  --badge: #ffdfbd;
+  --art: radial-gradient(ellipse at 50% 55%, #fff7e9 12%, #ffdfb9 85%);
+  --danger: #ad233b;
+  --success: #146449;
+  --hover: #a445000d;
+  --shadow: 0 3px 12px #58321106, 0 1px 2px #58321108;
+}
+
+:root[data-appearance="dark"] {
+  color-scheme: dark;
+  --page: #101010;
+  --surface: #1b1b1b;
+  --raised: #272727;
+  --ink: #fffaf3;
+  --dim: #c2bcb6;
+  --edge: #363534;
+  --outline: #514e49;
+  --orange: #ff8b32;
+  --orange-hover: #ffa458;
+  --accent-ink: #ff9f52;
+  --tint: #2e2118;
+  --tint-edge: #59402c;
+  --badge: #4b301c;
+  --art: radial-gradient(ellipse at 50% 55%, #905025 0%, #422b1e 78%);
+  --danger: #ff9f9f;
+  --success: #7ce7bb;
+  --hover: #ffa14c1a;
+  --shadow: 0 6px 18px #0002;
+}
+
+html, body {background:var(--page);color:var(--ink)}
+html {scrollbar-color:var(--outline) var(--page)}
+:focus-visible {outline:3px solid var(--accent-ink);outline-offset:3px}
+::selection {color:var(--on-orange);background:var(--orange)}
+.site-head {background:var(--surface);border-bottom:1px solid var(--edge);color:var(--ink)}
+.site-bar, .studio-main {width:min(1180px,92%);margin-inline:auto}
+.site-bar, .site-head :is(nav,a,button,.site-actions) {display:flex;align-items:center;gap:8px}
+.site-bar {min-height:82px;justify-content:space-between}
+.site-head :is(a,button) {
+  min-height:44px;min-width:44px;justify-content:center;cursor:pointer;
+  border-radius:14px;font-weight:600;transition:background .16s;
+}
+.site-head svg {width:21px;height:21px;flex:none}
+.site-head .site-logo {font-size:1.95rem;font-weight:700;letter-spacing:-1.4px;gap:9px}
+.site-head .site-logo svg {
+  width:39px;height:39px;stroke:var(--on-orange);background:var(--orange);
+  border-radius:13px;padding:6px;transform:rotate(-8deg);
+}
+.site-head nav a {padding:0 18px;color:var(--dim)}
+.site-head nav svg {width:19px}
+.site-head :is(button,nav a):hover {background:var(--hover)}
+.site-head nav a[aria-current] {background:var(--tint);color:var(--accent-ink)}
+.site-head .site-actions button {border:1px solid var(--edge);border-radius:50%}
+.site-head .theme-switch {background:var(--raised)}
+.theme-switch .show-dark, [data-appearance=dark] .theme-switch .show-light {display:none}
+[data-appearance=dark] .theme-switch .show-dark {display:block;color:var(--accent-ink)}
+
+/* Existing studio controls use white for foreground and black for their surface. */
+.studio {
+  --color-white:var(--ink);
+  --color-black:var(--raised);
+  --color-accent:var(--orange);
+  --color-accent-soft:var(--orange-hover);
+  --color-red-200:var(--danger);
+  --color-red-300:var(--danger);
+  --color-amber-200:var(--accent-ink);
+  --color-amber-300:var(--accent-ink);
+  --color-emerald-200:var(--success);
+  --color-emerald-300:var(--success);
+}
+.studio .text-black {color:var(--on-orange)}
+.studio .bg-white {background:white}
+.studio .text-accent,.studio .label.label-title {color:var(--accent-ink)}
+.studio :is(p,span,div,button)[class*="text-white/"] {color:var(--dim)}
+.studio :is(.pixel-panel,[role=tablist]) {
+  background:var(--surface);border:1px solid var(--edge);border-radius:21px;box-shadow:var(--shadow);
+}
+.studio [role=tablist] {padding:5px;gap:4px}
+.studio .pixel-corner {display:none}
+.studio .label {
+  color:var(--dim);font-family:var(--font-plex),sans-serif;font-size:.86rem;
+  font-weight:500;letter-spacing:0;text-transform:none;
+}
+.studio .label:first-letter {text-transform:uppercase}
+.studio .label.label-title {font-weight:600}
+.studio main :is(button,.btn-shine,select,input:not([type=range])) {border-radius:11px}
+.studio main :is(button,.btn-shine) {cursor:pointer;font-weight:600;letter-spacing:0;text-transform:none}
+.studio button:disabled {cursor:default}
+.studio main button:not(:disabled):not(.bg-accent):not([aria-pressed=true]):hover {background-color:var(--hover);color:var(--accent-ink)}
+.studio .aspect-square {border-radius:8px}
+.studio .studio-title h1 {font-size:clamp(2rem,3.2vw,2.8rem);line-height:1.15;letter-spacing:-.045em;font-weight:700}
+.studio-title button,.studio [role=tab] {min-height:44px;font-size:.95rem}
+.studio :is(.pixel-panel,.studio-title) button:not(.aspect-square) {min-height:40px}
+.studio .label[class*="!text-["] {font-size:.8rem!important}
+.studio .recognition-tools,.recognition-tools [role=group] {
+  display:flex;flex-wrap:wrap;align-items:center;min-width:0;gap:8px;
+}
+.studio .recognition-tools {width:100%}
+.recognition-tools [role=group] {
+  padding:4px;gap:3px;background:var(--raised);border-radius:14px;
+}
+.recognition-tools .mode-options {width:100%}
+.recognition-tools button {padding:6px 11px;color:var(--dim);font-size:.88rem}
+.recognition-tools .mode-options button {flex:1 0 auto}
+.studio .recognition-tools [aria-pressed=true] {background:var(--badge);color:var(--accent-ink)}
+.studio .recognition-tools .mode-options [aria-pressed=true] {background:var(--orange);color:var(--on-orange)}
+.studio .recognition-tools [aria-pressed=true]:hover {background:var(--orange-hover);color:var(--on-orange)}
+.studio .pixel-panel :is(input:not([type=range]),select) {min-height:44px}
+.studio .pixel-panel input::placeholder {color:var(--dim)}
+.studio .camera-preview {
+  --color-black:#101010;
+  --color-white:#fff;
+  --dim:#ddd;
+  --accent-ink:#ff9d49;
+  color:white;
+}
+.studio .camera-idle {background:radial-gradient(ellipse at top,var(--tint),var(--raised));color:var(--ink)}
+.studio .camera-idle .camera-symbol {background:var(--badge);color:var(--accent-ink);border-radius:20px}
+.studio .camera-idle p {color:var(--dim)}
+.studio[data-camera-active=true] [class*="backdrop-blur"] {backdrop-filter:none!important}
+.studio[data-camera-active=true] .hold-ring {filter:none;transition:none}
+.studio.about {background:radial-gradient(ellipse at 70% 15%,var(--tint),transparent 34%)}
+
+@media(max-width:880px) {
+  .site-bar {width:min(640px,94%);flex-wrap:wrap;padding:10px 0}
+  .studio-main {width:94%}
+  .site-head nav {order:3;width:100%;gap:0}
+  .site-head nav a {flex:1;padding:0 5px;font-size:.9rem}
+}
+@media(max-width:540px) {
+  .site-head .site-logo {font-size:1.55rem}
+  .site-head .site-logo svg {width:34px;height:34px}
+  .site-head .site-actions {gap:3px}
+  .site-head nav a {font-size:.83rem;white-space:nowrap}
+  .site-head nav svg {display:none}
+  .studio .studio-title h1 {font-size:1.8rem}
+  .studio [role=tab] {font-size:.85rem;padding-inline:5px}
+  .recognition-tools button {font-size:.84rem;padding-inline:8px}
+  .recognition-tools .mode-options button {flex-basis:28%}
+  .studio-main {grid-template-columns:minmax(0,1fr)}
+  .studio-main aside {min-width:0}
+  .camera-idle {padding:12px}
+  .camera-idle .camera-symbol {width:44px;height:44px;margin-bottom:8px}
+  .camera-idle .label {display:none}
+}
+@media(prefers-reduced-motion:reduce) {
+  .site-head :is(button,a) {transition:none}
+}

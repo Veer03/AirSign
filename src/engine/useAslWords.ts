@@ -45,6 +45,8 @@ export type UseAslWordsOptions = {
   videoRef: RefObject<HTMLVideoElement | null>;
   canvasRef: RefObject<HTMLCanvasElement | null>;
   onWord: (guess: WordGuess) => void;
+  /** In conversation mode a held word must not keep triggering speech. */
+  requireRelease?: boolean;
   /** Front or rear camera. Raw frames are unmirrored either way, so the model input is unchanged. */
   facing?: CameraFacing;
 };
@@ -185,7 +187,7 @@ function trimSegment(frames: Float32Array[]): Float32Array[] {
   return trimmed.length > MAX_FRAMES ? trimmed.slice(-MAX_FRAMES) : trimmed;
 }
 
-export function useAslWords({ enabled, videoRef, canvasRef, onWord, facing = "user" }: UseAslWordsOptions) {
+export function useAslWords({ enabled, videoRef, canvasRef, onWord, facing = "user", requireRelease = false }: UseAslWordsOptions) {
   const [runtime, setRuntime] = useState<AslRuntime>({
     state: "idle",
     message: "Camera off",
@@ -255,7 +257,7 @@ export function useAslWords({ enabled, videoRef, canvasRef, onWord, facing = "us
       const guesses = await classifier.classify(frames);
       // The user may have stopped the camera or changed modes while the model
       // was running. A stale result must never add a word or speak afterward.
-      if (sessionId !== sessionRef.current) return;
+      if (sessionId !== sessionRef.current || !windowRef.current.length) return;
       const top = guesses[0];
 
       guessHistoryRef.current = [...guessHistoryRef.current.slice(-(EVIDENCE_COUNT - 1)), guesses];
@@ -268,7 +270,8 @@ export function useAslWords({ enabled, videoRef, canvasRef, onWord, facing = "us
 
       const last = lastEmitRef.current;
       const repeat = Boolean(
-        last && confirmed && last.gloss === confirmed.gloss && performance.now() - last.at < REPEAT_BLOCK_MS,
+        last && confirmed && last.gloss === confirmed.gloss &&
+          (requireRelease || performance.now() - last.at < REPEAT_BLOCK_MS),
       );
 
       if (confirmed && !repeat) {
@@ -293,7 +296,7 @@ export function useAslWords({ enabled, videoRef, canvasRef, onWord, facing = "us
     } finally {
       busyRef.current = false;
     }
-  }, [publish, resetContinuous]);
+  }, [publish, resetContinuous, requireRelease]);
 
   useEffect(() => {
     const sessionId = ++sessionRef.current;
@@ -339,7 +342,9 @@ export function useAslWords({ enabled, videoRef, canvasRef, onWord, facing = "us
     };
 
     const start = async () => {
-      publish({ state: "starting", message: "Requesting camera…" });
+      lastEmitRef.current = null;
+      lastHandAtRef.current = 0;
+      publish({ state: "starting", message: "Requesting camera…", handsVisible: 0, guesses: null });
       let handle: Awaited<ReturnType<typeof startCamera>>;
       try {
         // Holistic downsamples anyway; 640x480 keeps the frame upload cheap.
@@ -406,6 +411,7 @@ export function useAslWords({ enabled, videoRef, canvasRef, onWord, facing = "us
             if (hands.length) lastHandAtRef.current = now;
 
             if (hands.length === 0 && now - lastHandAtRef.current > HANDS_GONE_RESET_MS) {
+              if (requireRelease) lastEmitRef.current = null;
               // Hands down: forget the half-seen sign so it can't leak into the next one.
               if (windowRef.current.length) resetContinuous();
             } else {
@@ -466,7 +472,7 @@ export function useAslWords({ enabled, videoRef, canvasRef, onWord, facing = "us
       overlayHandsRef.current = { left: null, right: null };
     };
     // facing: switching front/rear restarts the camera in place.
-  }, [enabled, facing, publish, videoRef, canvasRef, inferContinuous, resetContinuous]);
+  }, [enabled, facing, publish, videoRef, canvasRef, inferContinuous, resetContinuous, requireRelease]);
 
   return { runtime };
 }

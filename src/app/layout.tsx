@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Atkinson_Hyperlegible, IBM_Plex_Mono, IBM_Plex_Sans } from "next/font/google";
 import "./globals.css";
+import "./theme.css";
 
 const plexSans = IBM_Plex_Sans({
   subsets: ["latin"],
@@ -24,22 +25,31 @@ const atkinson = Atkinson_Hyperlegible({
 });
 
 export const metadata: Metadata = {
-  title: "AirSign — gesture to voice",
+  title: "AirSign — Live conversation",
   description:
-    "A communication helper for quick, high-stakes moments. Show a starter gesture, confirm the phrase, and let AirSign speak. Video never leaves the browser.",
+    "Speak individual ASL words, read live English captions, and practice signing. Camera video stays in your browser.",
   applicationName: "AirSign",
 };
 
 export const viewport: Viewport = {
-  themeColor: "#000000",
-  colorScheme: "dark",
   width: "device-width",
   initialScale: 1,
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={`${plexSans.variable} ${plexMono.variable} ${atkinson.variable}`}>
+    <html lang="en" suppressHydrationWarning className={`${plexSans.variable} ${plexMono.variable} ${atkinson.variable}`}>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: `
+          (() => {
+            let mode;
+            try { mode = localStorage.getItem("airsign.appearance"); } catch {}
+            document.documentElement.dataset.appearance =
+              mode === "dark" || mode === "light" ? mode :
+              matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+          })();
+        ` }} />
+      </head>
       <body>{children}</body>
     </html>
   );

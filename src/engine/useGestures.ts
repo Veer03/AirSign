@@ -19,7 +19,7 @@ import { LocalStubRecognizer, type SignRecognizer, type SignResult } from "./sig
 import { HAND_CONNECTIONS, type Landmark } from "./landmarks";
 import { getASLAlphabetClassifier, type ASLAlphabetClassifier } from "./asl-alphabet";
 import { getPretrainedAlphabetClassifier } from "./asl-alphabet-pretrained";
-import { classifyCustomGesture, CUSTOM_MAX_GAP_MS } from "./custom-gesture-store";
+import { CustomGestureStream } from "./custom-gesture-stream";
 import type { StoredCustomGesture } from "@/lib/storage";
 
 /** Which letter classifier alphabet mode uses. Both share classify(points, side). */
@@ -55,6 +55,7 @@ export type UseGesturesOptions = {
   numberMode: boolean;
   /** User-recorded custom gestures. Only active in custom mode. */
   customMode?: boolean;
+  capturing?: boolean;
   /** Confidence floor for matching a saved custom gesture. */
   customConfidence?: number;
   customGestures?: StoredCustomGesture[];
@@ -88,11 +89,6 @@ export type GestureRuntime = {
 };
 
 const CONNECTED = HAND_CONNECTIONS;
-const CUSTOM_CLASSIFY_INTERVAL_MS = 80;
-/** Rolling window the custom matcher searches; stays under the 3 s default repeat wait. */
-const CUSTOM_WINDOW_MS = 2400;
-/** Frame cap for that window (2.4 s at up to 40 fps). */
-const CUSTOM_WINDOW_FRAMES = 96;
 
 function drawOverlay(
   canvas: HTMLCanvasElement,
@@ -225,9 +221,8 @@ export function useGestures(options: UseGesturesOptions) {
   const trackerRef = useRef(new HandTracker());
   const signRecognizerRef = useRef<SignRecognizer>(new LocalStubRecognizer());
   const signStabilizerRef = useRef(new SignStabilizer(dwellMs, 2, ABORT_COOLDOWN_MS));
-  const customWindowRef = useRef<{ t: number; hands: Landmark[][] }[]>([]);
-  const customLastClassifyAtRef = useRef(0);
-  const customMatchRef = useRef<ReturnType<typeof classifyCustomGesture>>(null);
+  const streamRef = useRef(new CustomGestureStream());
+  const capturingRef = useRef(false);
   const zoomRef = useRef({ cx: 0.5, cy: 0.5, z: 1, primed: false });
 
   // This preference is read on every frame so changing the hidden switch
@@ -266,9 +261,8 @@ export function useGestures(options: UseGesturesOptions) {
     customModeRef.current = customMode;
     customConfidenceRef.current = customConfidence;
     customGesturesRef.current = customGestures;
-    customWindowRef.current = [];
-    customLastClassifyAtRef.current = 0;
-    customMatchRef.current = null;
+    capturingRef.current = Boolean(options.capturing);
+    streamRef.current.reset();
     signStabilizerRef.current.reset();
     if (!alphabetMode) {
       alphabetErrorRef.current = false;
@@ -294,7 +288,7 @@ export function useGestures(options: UseGesturesOptions) {
         },
       );
     }
-  }, [alphabetMode, alphabetModel, numberMode, customMode, customConfidence, customGestures, publish]);
+  }, [alphabetMode, alphabetModel, numberMode, customMode, options.capturing, customConfidence, customGestures, publish]);
 
   const applyZoom = useCallback(
     (hands: TrackedHand[]) => {
@@ -536,36 +530,9 @@ export function useGestures(options: UseGesturesOptions) {
             if (alphabetModeRef.current && alphabetSpecialHands.length > 0) {
               sign = signRecognizerRef.current.recognize([landmarkFrame]);
             } else if (customModeRef.current) {
-              if (frameHands.length > 0) {
-                customWindowRef.current.push({ t: now, hands: frameHands });
-                customWindowRef.current = customWindowRef.current
-                  .filter((f) => now - f.t <= CUSTOM_WINDOW_MS)
-                  .slice(-CUSTOM_WINDOW_FRAMES);
-              } else {
-                // Fast movement blurs the hand and MediaPipe often misses a
-                // frame or two. Keep the window (the matcher interpolates over
-                // the gap); only a real absence clears it.
-                const lastSeen = customWindowRef.current[customWindowRef.current.length - 1]?.t;
-                if (lastSeen === undefined || now - lastSeen > CUSTOM_MAX_GAP_MS) {
-                  customWindowRef.current = [];
-                  customLastClassifyAtRef.current = now;
-                  customMatchRef.current = null;
-                }
-              }
-              if (
-                frameHands.length > 0 &&
-                now - customLastClassifyAtRef.current >= CUSTOM_CLASSIFY_INTERVAL_MS
-              ) {
-                customLastClassifyAtRef.current = now;
-                const recent = customWindowRef.current;
-                customMatchRef.current = classifyCustomGesture(
-                  recent.map((f) => f.hands),
-                  customGesturesRef.current,
-                  customConfidenceRef.current,
-                  recent.map((f) => f.t),
-                );
-              }
-              const match = customMatchRef.current;
+              const match = streamRef.current.push(
+                frameHands, now, customGesturesRef.current, customConfidenceRef.current, capturingRef.current,
+              );
               const primary = usable[0];
               sign = match
                 ? {
@@ -645,6 +612,7 @@ export function useGestures(options: UseGesturesOptions) {
             }
 
             if (result.locked && sign && result.locked === sign.id) {
+              if (customModeRef.current) streamRef.current.consumeLock();
               onLockRef.current(sign);
             }
 
@@ -782,6 +750,7 @@ export function useGestures(options: UseGesturesOptions) {
       }
       stopCamera?.();
       trackerRef.current.reset();
+      streamRef.current.reset();
       signStabilizerRef.current.reset();
       zoomRef.current = { cx: 0.5, cy: 0.5, z: 1, primed: false };
       if (stageRef.current) stageRef.current.style.transform = "";

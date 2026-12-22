@@ -3,6 +3,9 @@ import { classifyCustomGesture, prepareCustomCapture } from "../engine/custom-ge
 import type { Landmark } from "../engine/landmarks";
 import type { StoredCustomGesture } from "../lib/storage";
 import { hand } from "./hand-fixture";
+import { normalizeCustomGestureHand } from "../engine/asl-alphabet";
+import { CustomGestureStream } from "../engine/custom-gesture-stream";
+import { SignStabilizer } from "../engine/stabilize";
 
 const UP = 0.2;
 const DOWN = -0.12;
@@ -119,15 +122,76 @@ describe("custom motion gestures", () => {
     expect(classifyCustomGesture(live.frames, saved, 0.2, live.times)).toBeNull();
   });
 
+  it("rejects the reverse movement even with no competing template", () => {
+    const live = perform((u) => closeHand(1 - u), 500);
+    expect(classifyCustomGesture(live.frames, [record("close", closeHand, 500)], 0.2, live.times)).toBeNull();
+  });
+
   it("still matches gestures saved before timing was recorded", () => {
     // Old format: up to 24 frames spread over the whole 2.2 s capture, no duration.
     const { frames, times } = perform(closeHand, 600, { idleBeforeMs: 700, idleAfterMs: 900 });
     const prepared = prepareCustomCapture(frames, times)!;
     const legacyFrames = frames
       .filter((_, i) => i % 3 === 0)
-      .map((hands) => prepareCustomCapture([hands])!.frames[0]);
+      .map((hands) => Array.from(normalizeCustomGestureHand(hands[0])!));
     const legacy: StoredCustomGesture = { id: "old", label: "old", hands: prepared.hands, frames: legacyFrames, createdAt: 0 };
     const live = perform(closeHand, 300);
     expect(classifyCustomGesture(live.frames, [legacy], 0.2, live.times)?.label).toBe("old");
+  });
+});
+
+describe("continuous custom recognition", () => {
+  const saved = [record("close", closeHand, 500)];
+  const pose = { id: "open", label: "open", createdAt: 0,
+    ...prepareCustomCapture(Array.from({ length: 30 }, () => [openPalm()]))! };
+
+  it("locks once per movement even at the shortest repeat setting", () => {
+    const stream = new CustomGestureStream();
+    const stabilizer = new SignStabilizer(250, 2, 800, 250);
+    const live = perform(closeHand, 500, { idleBeforeMs: 396, idleAfterMs: 2600 });
+    const locks: string[] = [];
+    for (const offset of [0, 3600]) {
+      live.frames.forEach((hands, i) => {
+        const now = live.times[i] + offset;
+        const match = stream.push(hands, now, saved, 0.2, false);
+        const result = stabilizer.push(match && { sign: match.id, confidence: match.confidence }, now, 250, 0.2);
+        if (result.locked) {
+          locks.push(result.locked);
+          stream.consumeLock();
+        }
+      });
+      expect(locks).toHaveLength(offset ? 2 : 1);
+    }
+  });
+
+  it("drops stale matches immediately when hands change or disappear", () => {
+    const stream = new CustomGestureStream();
+    const frames = Array.from({ length: 45 }, () => [openPalm()]);
+    const both = [fist(), fist()];
+    expect(classifyCustomGesture([...frames, both], [pose])).toBeNull();
+    expect(stream.push([openPalm()], 0, [pose], 0.2, false)?.label).toBe("open");
+    stream.consumeLock();
+    expect(stream.push([openPalm()], 33, [pose], 0.2, false)?.label).toBe("open");
+    expect(stream.push(both, 66, [pose], 0.2, false)).toBeNull();
+    expect(stream.push([openPalm()], 99, [pose], 0.2, false)).toBeTruthy();
+    expect(stream.push([], 132, [pose], 0.2, false)).toBeNull();
+  });
+
+  it("does not recognize or replay movement from a recording", () => {
+    const stream = new CustomGestureStream();
+    const live = perform(closeHand, 500);
+    live.frames.forEach((hands, i) => {
+      expect(stream.push(hands, live.times[i], saved, 0.2, true)).toBeNull();
+    });
+    expect(stream.push([fist()], live.times.at(-1)! + 33, saved, 0.2, false)).toBeNull();
+  });
+
+  it("rejects sparse or interrupted captures and accepts brief gaps", () => {
+    expect(prepareCustomCapture([[openPalm()], [fist()]], [0, 2200])).toBeNull();
+    const { frames, times } = perform(closeHand, 600);
+    const gap = (ms: number) => times.map((t, i) => i > 12 ? t + ms : t);
+    expect(prepareCustomCapture(frames, gap(400))).toBeNull();
+    expect(prepareCustomCapture(frames, gap(-33))).toBeNull();
+    expect(prepareCustomCapture(frames, gap(100))?.durationMs).toBeDefined();
   });
 });
