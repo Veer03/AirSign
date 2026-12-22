@@ -17,6 +17,10 @@ export type StoredCustomGesture = {
    * Kept as number[][] for IndexedDB/JSON safety.
    */
   frames: number[][];
+  /** Duration of the recorded motion (idle start/end trimmed). Absent on older recordings. */
+  durationMs?: number;
+  /** Median palm length (wrist→middle knuckle) in image units, to scale the wrist path. */
+  palmScale?: number;
   createdAt: number;
 };
 
@@ -119,7 +123,17 @@ export async function loadCustomGestures(): Promise<StoredCustomGesture[]> {
           .filter((frame) => frame.length === 63 || frame.length === 126);
         if (frames.length === 0) continue;
         const hands: 1 | 2 = frames[0].length === 126 || raw.hands === 2 ? 2 : 1;
-        gestures.push({ id: raw.id, label: raw.label, hands, frames, createdAt });
+        const positive = (value: unknown) =>
+          typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+        gestures.push({
+          id: raw.id,
+          label: raw.label,
+          hands,
+          frames,
+          durationMs: positive(raw.durationMs),
+          palmScale: positive(raw.palmScale),
+          createdAt,
+        });
         continue;
       }
 

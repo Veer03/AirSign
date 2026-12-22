@@ -7,7 +7,7 @@ import type { GestureEvent, GestureId, Settings } from "@/lib/contracts";
 import { DEFAULT_SETTINGS } from "@/lib/contracts";
 import { makeGestureEvent, phraseForGesture, phraseForKey, STARTER_PHRASES } from "@/lib/starter-phrases";
 import { loadCustomGestures, loadSettings, saveCustomGestures, saveSettings, type StoredCustomGesture } from "@/lib/storage";
-import { normalizeCustomGestureHand } from "@/engine/asl-alphabet";
+import { prepareCustomCapture } from "@/engine/custom-gesture-store";
 import { useSpeak } from "@/voice/useSpeak";
 import { CameraPanel } from "@/components/CameraPanel";
 import { CustomGesturePanel } from "@/components/CustomGesturePanel";
@@ -180,79 +180,22 @@ export default function WorkspacePage() {
   );
 
   const handleCustomCaptured = useCallback(
-    (frames: Landmark[][][]) => {
+    (frames: Landmark[][][], times?: number[]) => {
       if (!frames || frames.length === 0) {
         setCustomCaptureState("error");
         setCustomCaptureStatus("Could not capture that gesture. Keep 1 or 2 hands visible and try again.");
         return;
       }
 
-      const normalizeFrame = (hands: Landmark[][]): number[] | null => {
-        if (!hands || hands.length === 0) return null;
-        if (hands.length === 1) {
-          const one = normalizeCustomGestureHand(hands[0]);
-          return one ? Array.from(one) : null;
-        }
-        const ordered = [...hands].sort((a, b) => (a[0]?.x ?? 0) - (b[0]?.x ?? 0)).slice(0, 2);
-        const a = normalizeCustomGestureHand(ordered[0]);
-        const b = normalizeCustomGestureHand(ordered[1]);
-        if (!a || !b) return null;
-        return [...Array.from(a), ...Array.from(b)];
-      };
-
-      const normalized = frames
-        .map(normalizeFrame)
-        .filter((frame): frame is number[] => Array.isArray(frame) && (frame.length === 63 || frame.length === 126));
-      if (normalized.length === 0) {
+      // A held pose is saved as one averaged frame; a motion keeps only the
+      // movement itself, evenly re-timed (see prepareCustomCapture).
+      const prepared = prepareCustomCapture(frames, times);
+      if (!prepared) {
         setCustomCaptureState("error");
         setCustomCaptureStatus("Could not read that gesture clearly. Show full hand landmarks and try again.");
         return;
       }
-
-      const modalLen = normalized
-        .map((f) => f.length)
-        .sort((a, b) =>
-          normalized.filter((f) => f.length === a).length - normalized.filter((f) => f.length === b).length,
-        )[normalized.length - 1];
-      const kept = normalized.filter((f) => f.length === modalLen);
-      const hands: 1 | 2 = modalLen === 126 ? 2 : 1;
-
-      // For mostly-static captures, store an averaged frame so recognition is stable.
-      // For motion, keep the recorded sequence (trimmed) so the movement is preserved.
-      let framesToStore = kept;
-      if (kept.length > 1) {
-        let motion = 0;
-        for (let i = 1; i < kept.length; i += 1) {
-          let d = 0;
-          for (let j = 0; j < kept[i].length; j += 1) {
-            const delta = kept[i][j] - kept[i - 1][j];
-            d += delta * delta;
-          }
-          motion += Math.sqrt(d);
-        }
-        motion /= kept.length - 1;
-        // Wrist-relative handshape normalization normally removes camera-space
-        // movement, so treat a deliberate wrist path as motion too.
-        const handOffsets = hands === 2 ? [0, 63] : [0];
-        const wristExcursion = Math.max(
-          ...kept.flatMap((frame) =>
-            handOffsets.map((offset) =>
-              Math.hypot(frame[offset] - kept[0][offset], frame[offset + 1] - kept[0][offset + 1]),
-            ),
-          ),
-        );
-        if (motion < 0.14 && wristExcursion < 0.12) {
-          const avg = new Array(modalLen).fill(0);
-          for (const frame of kept) for (let j = 0; j < modalLen; j += 1) avg[j] += frame[j] / kept.length;
-          framesToStore = [avg];
-        } else {
-          const maxMotionFrames = 24;
-          if (kept.length > maxMotionFrames) {
-            const step = kept.length / maxMotionFrames;
-            framesToStore = Array.from({ length: maxMotionFrames }, (_, i) => kept[Math.min(kept.length - 1, Math.floor(i * step))]);
-          }
-        }
-      }
+      const { hands, frames: framesToStore, durationMs, palmScale } = prepared;
 
       const label = customDraftPhrase.trim();
       const gesture: StoredCustomGesture = {
@@ -260,6 +203,8 @@ export default function WorkspacePage() {
         label,
         hands,
         frames: framesToStore,
+        durationMs,
+        palmScale,
         createdAt: Date.now(),
       };
       setCustomGestures((prev) => [...prev, gesture]);

@@ -37,7 +37,7 @@ type CameraPanelProps = {
   customConfidence?: number;
   customGestures?: StoredCustomGesture[];
   captureRequestId?: number;
-  onCustomCaptured?: (frames: Landmark[][][]) => void;
+  onCustomCaptured?: (frames: Landmark[][][], times: number[]) => void;
   onCustomCaptureStatus?: (status: { state: "idle" | "countdown" | "capturing" | "saved" | "error"; message: string }) => void;
   practiceLetter?: string | null;
   practiceNumber?: string | null;
@@ -115,11 +115,12 @@ function CameraSurface({
   // "alphabet" = static A–Z classifiers (page-owned alphabetMode, same
   // GestureRecognizer pipeline as starter); "custom" = user-recorded landmarks.
   const [baseMode, setBaseMode] = useState<"starter" | "words">("starter");
-  const [alphabetModel, setAlphabetModel] = useState<AlphabetModel>("knn");
+  const [alphabetModel, setAlphabetModel] = useState<AlphabetModel>("pretrained");
   const latestLandmarksRef = useRef<Landmark[][] | null>(null);
   const [captureCountdown, setCaptureCountdown] = useState<number | null>(null);
   const [captureRecording, setCaptureRecording] = useState(false);
   const captureFramesRef = useRef<Landmark[][][]>([]);
+  const captureTimesRef = useRef<number[]>([]);
   const captureRecordingUntilRef = useRef<number | null>(null);
   const lastCaptureRequestRef = useRef(0);
   const CAPTURE_MOTION_MS = 2200;
@@ -168,8 +169,9 @@ function CameraSurface({
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const fromUrl = params.get("mode");
-    if (params.get("alphabetModel") === "pretrained" || fromUrl === "alphabet-pretrained") {
-      setAlphabetModel("pretrained");
+    // Pretrained is the default; only ?alphabetModel=knn opts into the dataset model.
+    if (params.get("alphabetModel") === "knn" && fromUrl !== "alphabet-pretrained") {
+      setAlphabetModel("knn");
     }
     if (fromUrl === "alphabet-pretrained") switchMode("alphabet");
     else if (fromUrl && (MODES as readonly string[]).includes(fromUrl)) switchMode(fromUrl as Mode);
@@ -189,8 +191,8 @@ function CameraSurface({
       url.searchParams.delete("alphabetModel");
     } else {
       url.searchParams.set("mode", mode);
-      if (mode === "alphabet" && alphabetModel === "pretrained") {
-        url.searchParams.set("alphabetModel", "pretrained");
+      if (mode === "alphabet" && alphabetModel === "knn") {
+        url.searchParams.set("alphabetModel", "knn");
       } else {
         url.searchParams.delete("alphabetModel");
       }
@@ -207,6 +209,7 @@ function CameraSurface({
       setCaptureCountdown(null);
       setCaptureRecording(false);
       captureFramesRef.current = [];
+      captureTimesRef.current = [];
       captureRecordingUntilRef.current = null;
     }
   }, [custom]);
@@ -218,23 +221,32 @@ function CameraSurface({
       const cloned = hands && hands.length > 0 ? cloneHands(hands) : null;
       latestLandmarksRef.current = cloned;
       if (!custom || !captureRecording) return;
+      const now = performance.now();
       if (cloned) {
+        // Timestamps keep the saved motion at its real speed even when the
+        // tracker drops blurred frames mid-movement.
         captureFramesRef.current.push(cloned);
+        captureTimesRef.current.push(now);
         // Room for the full 2.2 s at up to 40 fps, so the start isn't dropped.
-        if (captureFramesRef.current.length > 100) captureFramesRef.current.shift();
+        if (captureFramesRef.current.length > 100) {
+          captureFramesRef.current.shift();
+          captureTimesRef.current.shift();
+        }
       }
       const until = captureRecordingUntilRef.current;
-      if (until && performance.now() >= until) {
+      if (until && now >= until) {
         setCaptureRecording(false);
         captureRecordingUntilRef.current = null;
         const frames = captureFramesRef.current;
+        const times = captureTimesRef.current;
         captureFramesRef.current = [];
+        captureTimesRef.current = [];
         if (frames.length === 0) {
           onCustomCaptureStatus?.({ state: "error", message: "No hands detected while recording. Show 1 or 2 hands and try again." });
           return;
         }
         onCustomCaptureStatus?.({ state: "capturing", message: "Saving gesture…" });
-        onCustomCaptured?.(frames);
+        onCustomCaptured?.(frames, times);
       }
     },
     [captureRecording, custom, onCustomCaptureStatus, onCustomCaptured],
@@ -249,6 +261,7 @@ function CameraSurface({
     }
     setCaptureRecording(false);
     captureFramesRef.current = [];
+    captureTimesRef.current = [];
     captureRecordingUntilRef.current = null;
     setCaptureCountdown(3);
     onCustomCaptureStatus?.({ state: "countdown", message: "Hold your gesture steady… 3" });
@@ -263,8 +276,10 @@ function CameraSurface({
         onCustomCaptureStatus?.({ state: "error", message: "No hands detected. Show 1 or 2 hands clearly and try again." });
         return;
       }
+      const startedAt = performance.now();
       captureFramesRef.current = [cloneHands(current)];
-      captureRecordingUntilRef.current = performance.now() + CAPTURE_MOTION_MS;
+      captureTimesRef.current = [startedAt];
+      captureRecordingUntilRef.current = startedAt + CAPTURE_MOTION_MS;
       setCaptureRecording(true);
       onCustomCaptureStatus?.({ state: "capturing", message: "Recording motion now — perform your full gesture." });
       return;
@@ -389,7 +404,11 @@ function CameraSurface({
                     key={value}
                     type="button"
                     aria-pressed={mode === value}
-                    onClick={() => switchMode(value)}
+                    onClick={() => {
+                      // Opening the Alphabet tab always starts on the pretrained model.
+                      if (value === "alphabet") setAlphabetModel("pretrained");
+                      switchMode(value);
+                    }}
                     className={cn(
                       "label whitespace-nowrap px-2 py-2 transition sm:px-2 sm:py-1",
                       mode === value ? "bg-white/15 !text-white" : "hover:!text-white",

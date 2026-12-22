@@ -19,7 +19,7 @@ import { LocalStubRecognizer, type SignRecognizer, type SignResult } from "./sig
 import { HAND_CONNECTIONS, type Landmark } from "./landmarks";
 import { getASLAlphabetClassifier, type ASLAlphabetClassifier } from "./asl-alphabet";
 import { getPretrainedAlphabetClassifier } from "./asl-alphabet-pretrained";
-import { classifyCustomGesture } from "./custom-gesture-store";
+import { classifyCustomGesture, CUSTOM_MAX_GAP_MS } from "./custom-gesture-store";
 import type { StoredCustomGesture } from "@/lib/storage";
 
 /** Which letter classifier alphabet mode uses. Both share classify(points, side). */
@@ -50,7 +50,7 @@ export type UseGesturesOptions = {
   twoHands: boolean;
   /** Use the supplied fingerspelling dataset to recognize static ASL letters. */
   alphabetMode: boolean;
-  /** "knn" = Harshpal's dataset lookup (default); "pretrained" = online MLP. */
+  /** "pretrained" = online MLP (default); "knn" = Harshpal's dataset lookup. */
   alphabetModel?: AlphabetModel;
   numberMode: boolean;
   /** User-recorded custom gestures. Only active in custom mode. */
@@ -89,6 +89,10 @@ export type GestureRuntime = {
 
 const CONNECTED = HAND_CONNECTIONS;
 const CUSTOM_CLASSIFY_INTERVAL_MS = 80;
+/** Rolling window the custom matcher searches; stays under the 3 s default repeat wait. */
+const CUSTOM_WINDOW_MS = 2400;
+/** Frame cap for that window (2.4 s at up to 40 fps). */
+const CUSTOM_WINDOW_FRAMES = 96;
 
 function drawOverlay(
   canvas: HTMLCanvasElement,
@@ -187,7 +191,7 @@ function unionBounds(hands: TrackedHand[]) {
 export function useGestures(options: UseGesturesOptions) {
   const { enabled, dwellMs, repeatMs, twoHands, alphabetMode, numberMode, onLock, videoRef, canvasRef, stageRef, ringRef } =
     options;
-  const alphabetModel: AlphabetModel = options.alphabetModel ?? "knn";
+  const alphabetModel: AlphabetModel = options.alphabetModel ?? "pretrained";
   const customMode = options.customMode ?? false;
   const customConfidence = options.customConfidence ?? 0.2;
   const customGestures = options.customGestures ?? [];
@@ -534,21 +538,31 @@ export function useGestures(options: UseGesturesOptions) {
             } else if (customModeRef.current) {
               if (frameHands.length > 0) {
                 customWindowRef.current.push({ t: now, hands: frameHands });
-                customWindowRef.current = customWindowRef.current.filter((f) => now - f.t <= 2400).slice(-48);
+                customWindowRef.current = customWindowRef.current
+                  .filter((f) => now - f.t <= CUSTOM_WINDOW_MS)
+                  .slice(-CUSTOM_WINDOW_FRAMES);
               } else {
-                customWindowRef.current = [];
-                customLastClassifyAtRef.current = now;
-                customMatchRef.current = null;
+                // Fast movement blurs the hand and MediaPipe often misses a
+                // frame or two. Keep the window (the matcher interpolates over
+                // the gap); only a real absence clears it.
+                const lastSeen = customWindowRef.current[customWindowRef.current.length - 1]?.t;
+                if (lastSeen === undefined || now - lastSeen > CUSTOM_MAX_GAP_MS) {
+                  customWindowRef.current = [];
+                  customLastClassifyAtRef.current = now;
+                  customMatchRef.current = null;
+                }
               }
               if (
                 frameHands.length > 0 &&
                 now - customLastClassifyAtRef.current >= CUSTOM_CLASSIFY_INTERVAL_MS
               ) {
                 customLastClassifyAtRef.current = now;
+                const recent = customWindowRef.current;
                 customMatchRef.current = classifyCustomGesture(
-                  customWindowRef.current.map((f) => f.hands),
+                  recent.map((f) => f.hands),
                   customGesturesRef.current,
                   customConfidenceRef.current,
+                  recent.map((f) => f.t),
                 );
               }
               const match = customMatchRef.current;
