@@ -13,7 +13,7 @@ const WASM_PATH = "/mediapipe/wasm";
 let holisticPromise: Promise<HolisticHandle> | null = null;
 let lastTimestamp = 0;
 
-async function createHolistic(): Promise<HolisticHandle> {
+export async function createHolistic(delegates = preferredDelegates()): Promise<HolisticHandle> {
   const fileset = await FilesetResolver.forVisionTasks(WASM_PATH);
   const options = (delegate: "GPU" | "CPU") => ({
     baseOptions: { modelAssetPath: MODEL_PATH, delegate },
@@ -24,7 +24,7 @@ async function createHolistic(): Promise<HolisticHandle> {
 
   quietMediaPipeLogs();
   let lastError: unknown;
-  for (const delegate of preferredDelegates()) {
+  for (const delegate of delegates) {
     try {
       return { landmarker: await HolisticLandmarker.createFromOptions(fileset, options(delegate)), delegate };
     } catch (error) {
@@ -60,7 +60,7 @@ export function disposeHolistic() {
 /** MediaPipe needs strictly increasing timestamps. */
 export function detectHolistic(
   landmarker: HolisticLandmarker,
-  video: HTMLVideoElement,
+  video: HTMLVideoElement | ImageBitmap,
   timestampMs: number,
 ): HolisticLandmarkerResult {
   const timestamp = Math.max(timestampMs, lastTimestamp + 1);

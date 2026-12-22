@@ -4,8 +4,10 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from "react"
 import type { GestureState } from "@/lib/contracts";
 import { clamp } from "@/lib/utils";
 import { describeCameraError, startCamera, type CameraFacing } from "./camera";
-import { detectHolistic, disposeHolistic, getHolistic } from "./holistic";
-import { frameHasHand, frameTo543, type FrameOptions, type Point3 } from "./holistic-frame";
+import { disposeHolistic } from "./holistic";
+import { Scanner } from "./scanner";
+import { runFrameLoop } from "./frame-loop";
+import { appendWordFrame, frameHasHand, frameTo543, type FrameOptions, type Point3 } from "./holistic-frame";
 import { getAslClassifier, type WordGuess } from "./asl-classifier";
 import { HAND_CONNECTIONS } from "./landmarks";
 
@@ -21,9 +23,9 @@ import { HAND_CONNECTIONS } from "./landmarks";
 /** Evidence floor: require both repeated support and at least one clear-ish hit. */
 const MIN_SUPPORT_AVERAGE = 0.22;
 const MIN_SUPPORT_PEAK = 0.28;
+const EMPTY_FRAME = frameTo543({});
 const MIN_FRAMES = 6;
 const MAX_FRAMES = 120;
-const WINDOW_MS = 1500;
 const INFER_EVERY_MS = 250;
 const EVIDENCE_COUNT = 3;
 const REPEAT_BLOCK_MS = 2500;
@@ -198,6 +200,7 @@ export function useAslWords({ enabled, videoRef, canvasRef, onWord, facing = "us
   });
 
   const busyRef = useRef(false);
+  const segmentRef = useRef(0);
   const sessionRef = useRef(0);
   const overlayHandsRef = useRef<{ left: Point3[] | null; right: Point3[] | null }>({ left: null, right: null });
   const onWordRef = useRef(onWord);
@@ -240,6 +243,7 @@ export function useAslWords({ enabled, videoRef, canvasRef, onWord, facing = "us
   }, []);
 
   const resetContinuous = useCallback(() => {
+    segmentRef.current++;
     windowRef.current = [];
     guessHistoryRef.current = [];
     evidenceRef.current = [];
@@ -251,13 +255,15 @@ export function useAslWords({ enabled, videoRef, canvasRef, onWord, facing = "us
     const frames = trimSegment(windowRef.current.map((entry) => entry.frame));
     if (frames.length < MIN_FRAMES) return;
 
+    const segment = segmentRef.current;
     busyRef.current = true;
     try {
       const classifier = await getAslClassifier();
       const guesses = await classifier.classify(frames);
       // The user may have stopped the camera or changed modes while the model
       // was running. A stale result must never add a word or speak afterward.
-      if (sessionId !== sessionRef.current || !windowRef.current.length) return;
+      if (sessionId !== sessionRef.current || segment !== segmentRef.current || document.hidden ||
+          performance.now() - lastHandAtRef.current > HANDS_GONE_RESET_MS) return;
       const top = guesses[0];
 
       guessHistoryRef.current = [...guessHistoryRef.current.slice(-(EVIDENCE_COUNT - 1)), guesses];
@@ -317,29 +323,14 @@ export function useAslWords({ enabled, videoRef, canvasRef, onWord, facing = "us
     if (!video || !canvas) return;
 
     let cancelled = false;
-    let frameHandle: number | null = null;
-    let usingVideoFrame = false;
+    const scanner = new Scanner("words");
+    let stopLoop: (() => void) | undefined;
     let stopCamera: (() => void) | null = null;
     let frames = 0;
     let fpsWindowStart = performance.now();
-    let lastVideoTime = -1;
     let lastUi = 0;
-    let lastOverlay = 0;
+    let drawn = false;
     const frameOptions = readFrameOptions();
-
-    const schedule = (tick: (now: number) => void) => {
-      if (cancelled) return;
-      const withVfc = video as HTMLVideoElement & {
-        requestVideoFrameCallback?: (cb: (now: number) => void) => number;
-      };
-      if (typeof withVfc.requestVideoFrameCallback === "function") {
-        usingVideoFrame = true;
-        frameHandle = withVfc.requestVideoFrameCallback(tick);
-      } else {
-        usingVideoFrame = false;
-        frameHandle = requestAnimationFrame(tick);
-      }
-    };
 
     const start = async () => {
       lastEmitRef.current = null;
@@ -362,11 +353,9 @@ export function useAslWords({ enabled, videoRef, canvasRef, onWord, facing = "us
       stopCamera = handle.stop;
       publish({ state: "starting", message: "Loading sign-word models…" });
 
-      let holistic: Awaited<ReturnType<typeof getHolistic>>;
       try {
         // Warm the classifier in parallel so the first sign is not slow.
-        const [h] = await Promise.all([getHolistic(), getAslClassifier()]);
-        holistic = h;
+        await Promise.all([scanner.start(), getAslClassifier()]);
       } catch (error) {
         if (cancelled) return;
         console.error("[asl] model load failed", error);
@@ -374,81 +363,78 @@ export function useAslWords({ enabled, videoRef, canvasRef, onWord, facing = "us
           state: "error",
           message: "Sign-word models are missing or failed to load. Run `npm run setup:assets`, then reload.",
         });
+        scanner.close();
         disposeHolistic();
         stopCamera?.();
         stopCamera = null;
         return;
       }
       if (cancelled) return;
-      console.info("[asl] holistic delegate:", holistic.delegate, frameOptions);
+      console.info("[asl] holistic delegate:", scanner.delegate, frameOptions);
       publish({
         state: "ready",
-        delegate: holistic.delegate,
+        delegate: scanner.delegate,
         message: "Sign words one after another",
       });
 
-      const tick = (now: number) => {
-        if (cancelled) return;
-        if (video.readyState >= 2 && video.videoWidth > 0) {
-          if (!usingVideoFrame) {
-            if (video.currentTime === lastVideoTime) {
-              schedule(tick);
-              return;
+      stopLoop = runFrameLoop({
+        video,
+        background: () => scanner.background,
+        scan: now => scanner.scan(video, now, 2, frameOptions),
+        reset: () => {
+          resetContinuous();
+          overlayHandsRef.current = { left: null, right: null };
+          lastHandAtRef.current = 0;
+          lastEmitRef.current = null;
+          canvas.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
+          publish({ guesses: null, handsVisible: 0 });
+        },
+        failed: () => {
+          scanner.close();
+          stopCamera?.();
+          publish({ state: "error", message: "Tracking stopped. Restart the camera to retry." });
+        },
+        render: ({ left: leftHand, right: rightHand, frame }, now) => {
+          const hands = [leftHand, rightHand].filter(
+            (hand): hand is NonNullable<typeof hand> => Boolean(hand && hand.length),
+          );
+          overlayHandsRef.current = {
+            left: smoothOverlayHand(overlayHandsRef.current.left, leftHand),
+            right: smoothOverlayHand(overlayHandsRef.current.right, rightHand),
+          };
+          if (hands.length) lastHandAtRef.current = now;
+
+          if (hands.length === 0 && now - lastHandAtRef.current > HANDS_GONE_RESET_MS) {
+            if (requireRelease) lastEmitRef.current = null;
+            // Hands down: forget the half-seen sign so it can't leak into the next one.
+            if (windowRef.current.length) resetContinuous();
+          } else {
+            appendWordFrame(windowRef.current, now, frame ?? EMPTY_FRAME, MIN_FRAMES);
+            if (frame && !busyRef.current && now - lastInferRef.current >= INFER_EVERY_MS) {
+              lastInferRef.current = now;
+              void inferContinuous(sessionId);
             }
-            lastVideoTime = video.currentTime;
           }
-          try {
-            const result = detectHolistic(holistic.landmarker, video, now);
-            const leftHand = result.leftHandLandmarks?.[0] ?? null;
-            const rightHand = result.rightHandLandmarks?.[0] ?? null;
-            const hands = [leftHand, rightHand].filter(
-              (hand): hand is NonNullable<typeof hand> => Boolean(hand && hand.length),
-            );
-            overlayHandsRef.current = {
-              left: smoothOverlayHand(overlayHandsRef.current.left, leftHand),
-              right: smoothOverlayHand(overlayHandsRef.current.right, rightHand),
-            };
-            if (hands.length) lastHandAtRef.current = now;
 
-            if (hands.length === 0 && now - lastHandAtRef.current > HANDS_GONE_RESET_MS) {
-              if (requireRelease) lastEmitRef.current = null;
-              // Hands down: forget the half-seen sign so it can't leak into the next one.
-              if (windowRef.current.length) resetContinuous();
-            } else {
-              const win = windowRef.current;
-              win.push({ t: now, frame: frameTo543(result, frameOptions) });
-              while (win.length && (now - win[0].t > WINDOW_MS || win.length > MAX_FRAMES)) win.shift();
-              if (!busyRef.current && now - lastInferRef.current >= INFER_EVERY_MS) {
-                lastInferRef.current = now;
-                void inferContinuous(sessionId);
-              }
-            }
+          const displayHands = [overlayHandsRef.current.left, overlayHandsRef.current.right].filter(
+            (hand): hand is Point3[] => Boolean(hand),
+          );
+          if (displayHands.length || drawn) drawHands(canvas, video, displayHands, hands.length > 0);
+          drawn = displayHands.length > 0;
 
-            const displayHands = [overlayHandsRef.current.left, overlayHandsRef.current.right].filter(
-              (hand): hand is Point3[] => Boolean(hand),
-            );
-            if (now - lastOverlay >= 33) {
-              lastOverlay = now;
-              drawHands(canvas, video, displayHands, hands.length > 0);
-            }
-
-            frames += 1;
-            if (now - fpsWindowStart >= 1000) {
-              publish({ fps: Math.round((frames * 1000) / (now - fpsWindowStart)) });
-              frames = 0;
-              fpsWindowStart = now;
-            }
-            if (now - lastUi > 150) {
-              lastUi = now;
-              publish({ handsVisible: hands.length });
-            }
-          } catch {
-            // A single bad frame should never kill the loop.
+          frames += 1;
+          if (now - fpsWindowStart >= 1000) {
+            publish({ fps: Math.round((frames * 1000) / (now - fpsWindowStart)) });
+            frames = 0;
+            fpsWindowStart = now;
           }
-        }
-        schedule(tick);
-      };
-      schedule(tick);
+          if (now - lastUi > 150) {
+            lastUi = now;
+            publish({ handsVisible: hands.length });
+          }
+          return hands.length > 0;
+        },
+      });
     };
 
     void start();
@@ -456,15 +442,8 @@ export function useAslWords({ enabled, videoRef, canvasRef, onWord, facing = "us
     return () => {
       cancelled = true;
       sessionRef.current += 1;
-      if (frameHandle !== null) {
-        if (usingVideoFrame) {
-          (video as HTMLVideoElement & { cancelVideoFrameCallback?: (id: number) => void }).cancelVideoFrameCallback?.(
-            frameHandle,
-          );
-        } else {
-          cancelAnimationFrame(frameHandle);
-        }
-      }
+      stopLoop?.();
+      scanner.close();
       stopCamera?.();
       windowRef.current = [];
       guessHistoryRef.current = [];

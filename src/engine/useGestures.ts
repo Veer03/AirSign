@@ -12,7 +12,9 @@ import {
 import { phraseForGesture } from "@/lib/starter-phrases";
 import { clamp, lerp } from "@/lib/utils";
 import { describeCameraError, startCamera, type CameraFacing } from "./camera";
-import { detect, getRecognizer, recognizerDelegate, resetRecognizer } from "./recognizer";
+import { Scanner } from "./scanner";
+import { runFrameLoop } from "./frame-loop";
+import { getRecognizer, resetRecognizer } from "./recognizer";
 import { isGestureId, SignStabilizer } from "./stabilize";
 import { HandTracker, type TrackedHand } from "./hand-tracker";
 import { LocalStubRecognizer, type SignRecognizer, type SignResult } from "./sign-recognizer";
@@ -60,7 +62,7 @@ export type UseGesturesOptions = {
   customConfidence?: number;
   customGestures?: StoredCustomGesture[];
   /** Latest usable-hand landmarks for custom capture (1 or 2 hands). */
-  onCaptureFrame?: (hands: Landmark[][] | null) => void;
+  onCaptureFrame?: (hands: Landmark[][] | null, timestamp: number) => void;
   onLock: LockHandler;
   videoRef: RefObject<HTMLVideoElement | null>;
   canvasRef: RefObject<HTMLCanvasElement | null>;
@@ -123,19 +125,11 @@ function drawOverlay(
       : confident
         ? "rgba(125, 211, 252, 0.95)"
         : "rgba(251, 191, 36, 0.95)";
-    const glow = active
-      ? "rgba(255, 122, 0, 0.85)"
-      : confident
-        ? "rgba(56, 189, 248, 0.8)"
-        : "rgba(245, 158, 11, 0.8)";
-
     ctx.save();
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     ctx.strokeStyle = color;
     ctx.fillStyle = color;
-    ctx.shadowColor = glow;
-    ctx.shadowBlur = width / 160;
     ctx.lineWidth = line;
 
     ctx.beginPath();
@@ -146,9 +140,6 @@ function drawOverlay(
       ctx.moveTo(a.x * width, a.y * height);
       ctx.lineTo(b.x * width, b.y * height);
     }
-    // One glow pass per hand is much cheaper than blurring every bone and dot.
-    ctx.stroke();
-    ctx.shadowBlur = 0;
     ctx.stroke();
 
     ctx.beginPath();
@@ -223,7 +214,7 @@ export function useGestures(options: UseGesturesOptions) {
   const signStabilizerRef = useRef(new SignStabilizer(dwellMs, 2, ABORT_COOLDOWN_MS));
   const streamRef = useRef(new CustomGestureStream());
   const capturingRef = useRef(false);
-  const zoomRef = useRef({ cx: 0.5, cy: 0.5, z: 1, primed: false });
+  const zoomRef = useRef({ cx: 0.5, cy: 0.5, z: 1, at: 0, lastSeen: 0 });
 
   // This preference is read on every frame so changing the hidden switch
   // takes effect without restarting the camera or tracker.
@@ -291,7 +282,7 @@ export function useGestures(options: UseGesturesOptions) {
   }, [alphabetMode, alphabetModel, numberMode, customMode, options.capturing, customConfidence, customGestures, publish]);
 
   const applyZoom = useCallback(
-    (hands: TrackedHand[]) => {
+    (hands: TrackedHand[], now: number) => {
       const stage = stageRef.current;
       if (!stage) return;
 
@@ -310,11 +301,14 @@ export function useGestures(options: UseGesturesOptions) {
       }
 
       const zoom = zoomRef.current;
-      const alpha = zoom.primed ? 0.22 : 1;
+      const elapsed = zoom.at ? Math.min(100, now - zoom.at) : 33;
+      zoom.at = now;
+      if (box) zoom.lastSeen = now;
+      else if (now - zoom.lastSeen < 150) return;
+      const alpha = 1 - Math.exp(-elapsed / 135);
       zoom.cx = lerp(zoom.cx, targetX, alpha);
       zoom.cy = lerp(zoom.cy, targetY, alpha);
       zoom.z = lerp(zoom.z, targetZ, alpha);
-      zoom.primed = true;
 
       const tx = clamp(0.5 - zoom.z * zoom.cx, 1 - zoom.z, 0);
       const ty = clamp(0.5 - zoom.z * zoom.cy, 1 - zoom.z, 0);
@@ -337,7 +331,8 @@ export function useGestures(options: UseGesturesOptions) {
         repeatWaitMs: 0,
         fps: 0,
       });
-      if (!prewarm) return;
+      // Never warm a second main-thread model when worker tracking is available.
+      if (!prewarm || Scanner.supported()) return;
       // Load the hand model while the page is idle so "Enable camera" goes
       // straight to tracking instead of waiting on the download + GPU setup.
       const idle = (window as Window & {
@@ -360,30 +355,13 @@ export function useGestures(options: UseGesturesOptions) {
     if (!video || !canvas) return;
 
     let cancelled = false;
-    let frameHandle: number | null = null;
-    let usingVideoFrame = false;
+    const scanner = new Scanner("hands");
+    let stopLoop: (() => void) | undefined;
     let stopCamera: (() => void) | null = null;
     let frames = 0;
     let fpsWindowStart = performance.now();
-    let lastVideoTime = -1;
     let lastUi = 0;
     let lastUiKey = "";
-    let configuredHands: 1 | 2 | null = null;
-
-    const schedule = (tick: (now: number) => void) => {
-      if (cancelled) return;
-      const withVfc = video as HTMLVideoElement & {
-        requestVideoFrameCallback?: (cb: (now: number) => void) => number;
-      };
-      if (typeof withVfc.requestVideoFrameCallback === "function") {
-        usingVideoFrame = true;
-        frameHandle = withVfc.requestVideoFrameCallback(tick);
-      } else {
-        usingVideoFrame = false;
-        frameHandle = requestAnimationFrame(tick);
-      }
-    };
-
     const start = async () => {
       publish({ state: "starting", message: "Requesting camera…", hands: [], sign: null, combo: null });
 
@@ -404,9 +382,8 @@ export function useGestures(options: UseGesturesOptions) {
       stopCamera = handle.stop;
       publish({ state: "starting", message: "Warming up hand tracking…" });
 
-      let recognizer: Awaited<ReturnType<typeof getRecognizer>>;
       try {
-        recognizer = await getRecognizer();
+        await scanner.start();
       } catch (error) {
         if (cancelled) return;
         const missing = error instanceof Error && /404|fetch|model|wasm/i.test(error.message);
@@ -425,334 +402,312 @@ export function useGestures(options: UseGesturesOptions) {
       }
 
       if (cancelled) return;
-      publish({ state: "ready", message: "Show your hand to the camera", delegate: recognizerDelegate() });
+      publish({ state: "ready", message: "Show your hand to the camera", delegate: scanner.delegate });
       trackerRef.current.reset();
       signStabilizerRef.current.reset();
 
-      const tick = async (now: number) => {
-        if (cancelled) return;
+      const reset = () => {
+        trackerRef.current.reset();
+        signStabilizerRef.current.reset();
+        streamRef.current.reset();
+        lastUiKey = "";
+        canvas.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
+        ringRef.current?.style.setProperty("--hold", "0");
+        onCaptureFrameRef.current?.(null, performance.now());
+      };
+      stopLoop = runFrameLoop({
+        video,
+        background: () => scanner.background,
+        scan: now => scanner.scan(video, now,
+          customModeRef.current ? 2 : numberModeRef.current || !twoHandsRef.current ? 1 : 2),
+        reset,
+        failed: () => {
+          scanner.close();
+          stopCamera?.();
+          publish({ state: "error", message: "Tracking stopped. Retry or change the processing mode." });
+        },
+        render: (frame, now) => {
+          const tracked = trackerRef.current.update(frame.hands, now);
+          const recognitionHands =
+            allowProfanityRef.current || customModeRef.current
+              ? tracked
+              : tracked.map((hand) =>
+                  hand.gesture === "Middle_Finger"
+                    ? { ...hand, gesture: "None", confidence: 0 }
+                    : hand,
+                );
+          // Alphabet mode is strictly A–Z for both classifiers. Special poses
+          // are available in the general starter mode only.
+          const specialPoses = !alphabetModeRef.current;
+          const specialHands = (gesture: string) =>
+            specialPoses
+              ? recognitionHands.filter((hand) => hand.gesture === gesture && hand.confidence >= 0.5)
+              : [];
+          const wowHands = specialHands("Wow");
+          const fingerHeartHands = specialHands("Finger_Heart");
+          const middleFingerHands = specialHands("Middle_Finger");
+          const hasDoubleWow = twoHandsRef.current && wowHands.length >= 2;
+          const hasDoubleFingerHeart = twoHandsRef.current && fingerHeartHands.length >= 2;
+          const hasDoubleMiddleFinger = twoHandsRef.current && middleFingerHands.length >= 2;
+          const alphabetSpecialHands = hasDoubleWow
+            ? wowHands.slice(0, 2)
+            : hasDoubleFingerHeart
+              ? fingerHeartHands.slice(0, 2)
+              : hasDoubleMiddleFinger
+                ? middleFingerHands.slice(0, 2)
+                : fingerHeartHands.slice(0, 1);
+          const useOneHand =
+            numberModeRef.current ||
+            (!customModeRef.current && !twoHandsRef.current) ||
+            (alphabetModeRef.current &&
+              !hasDoubleWow &&
+              !hasDoubleFingerHeart &&
+              !hasDoubleMiddleFinger);
+          const usable =
+            customModeRef.current
+              ? recognitionHands
+                  .filter((hand): hand is TrackedHand => Array.isArray(hand.landmarks) && hand.landmarks.length >= 21)
+                  .slice(0, 2)
+              : alphabetModeRef.current && alphabetSpecialHands.length > 0
+                ? alphabetSpecialHands
+                : useOneHand
+                    ? [recognitionHands.reduce<TrackedHand | null>(
+                      (best, hand) => (!best || hand.confidence > best.confidence ? hand : best),
+                      null,
+                    )].filter((hand): hand is TrackedHand => hand !== null)
+                  : recognitionHands;
 
-        if (video.readyState >= 2 && video.videoWidth > 0) {
-          // rAF fallback can fire several times for one camera frame. Skip
-          // duplicate work rather than rerunning MediaPipe on the same pixels.
-          if (!usingVideoFrame) {
-            if (video.currentTime === lastVideoTime) {
-              schedule(tick);
-              return;
-            }
-            lastVideoTime = video.currentTime;
+          const landmarkFrame = {
+            t: now,
+            hands: usable.map((hand) => ({
+              id: hand.id,
+              side: hand.side,
+              gesture: hand.gesture,
+              confidence: hand.confidence,
+              landmarks: hand.landmarks,
+            })),
+          };
+          // Tracker creates fresh points per detection, shared with the recorder.
+          const frameHands: Landmark[][] = customModeRef.current
+            ? usable
+                .slice(0, 2)
+                .map((hand) => hand.landmarks)
+                .filter((landmarks): landmarks is Landmark[] => Array.isArray(landmarks) && landmarks.length >= 21)
+            : [];
+          let sign: SignResult | null;
+          if (alphabetModeRef.current && alphabetSpecialHands.length > 0) {
+            sign = signRecognizerRef.current.recognize([landmarkFrame]);
+          } else if (customModeRef.current) {
+            const match = streamRef.current.push(
+              frameHands, now, customGesturesRef.current, customConfidenceRef.current, capturingRef.current,
+            );
+            const primary = usable[0];
+            sign = match
+              ? {
+                  id: `custom-${match.id}`,
+                  label: match.label,
+                  phrase: match.label,
+                  gesture: "Custom_Gesture" as GestureId,
+                  hands: match.hands,
+                  side: match.hands === 1 ? primary?.side : undefined,
+                  confidence: match.confidence,
+                  model: match.hands === 2 ? "custom-landmarks-2h" : "custom-landmarks",
+                }
+              : null;
+          } else if (numberModeRef.current) {
+            const hand = usable[0];
+            const numberResult = classifyASLNumberWithConfidence(hand?.landmarks ?? null);
+            const number = numberResult?.value;
+            sign = numberResult
+              ? {
+                  id: `asl-number-${number}`,
+                  label: String(number),
+                  phrase: String(number),
+                  gesture: `ASL_NUMBER_${number}` as GestureId,
+                  hands: 1,
+                  side: hand?.side,
+                  confidence: numberResult.confidence,
+                  model: "asl-number-landmarks",
+                }
+              : null;
+          } else if (alphabetModeRef.current) {
+            const hand = usable[0];
+            const letter = alphabetClassifierRef.current?.classify(hand?.landmarks, hand?.side);
+            sign = letter
+              ? {
+                  id: `asl-${letter.letter}`,
+                  label: letter.letter,
+                  phrase: letter.letter,
+                  gesture: `ASL_${letter.letter}` as GestureId,
+                  hands: 1,
+                  side: letter.side,
+                  confidence: letter.confidence,
+                  model: alphabetModelRef.current === "pretrained" ? "asl-landmark-mlp" : "asl-landmarks-knn",
+                }
+              : null;
+          } else {
+            // The current local recognizer only uses the newest frame. Avoid
+            // copying and filtering the rolling landmark buffer on every tick.
+            sign = signRecognizerRef.current.recognize([landmarkFrame]);
           }
-          try {
-            const desiredHands: 1 | 2 =
-              customModeRef.current ? 2 : numberModeRef.current || !twoHandsRef.current ? 1 : 2;
-            if (configuredHands !== desiredHands) {
-              try {
-                await recognizer.setOptions({ numHands: desiredHands });
-              } catch {
-                // Keep tracking with the current hand limit if the runtime
-                // cannot update it on this browser or graphics driver.
-              }
-              configuredHands = desiredHands;
-              if (cancelled) return;
-            }
+          const result = signStabilizerRef.current.push(
+            sign ? { sign: sign.id, confidence: sign.confidence } : null,
+            now,
+            // A pair is easier to form by accident, so give it a longer hold.
+            sign?.hands === 2 ? Math.max(dwellRef.current, 500) : dwellRef.current,
+            customModeRef.current ? customConfidenceRef.current : undefined,
+          );
 
-            const frame = detect(recognizer, video, now);
-            const tracked = trackerRef.current.update(frame.hands, now);
-            const recognitionHands =
-              allowProfanityRef.current || customModeRef.current
-                ? tracked
-                : tracked.map((hand) =>
-                    hand.gesture === "Middle_Finger"
-                      ? { ...hand, gesture: "None", confidence: 0 }
-                      : hand,
-                  );
-            // Alphabet mode is strictly A–Z for both classifiers. Special poses
-            // are available in the general starter mode only.
-            const specialPoses = !alphabetModeRef.current;
-            const specialHands = (gesture: string) =>
-              specialPoses
-                ? recognitionHands.filter((hand) => hand.gesture === gesture && hand.confidence >= 0.5)
-                : [];
-            const wowHands = specialHands("Wow");
-            const fingerHeartHands = specialHands("Finger_Heart");
-            const middleFingerHands = specialHands("Middle_Finger");
-            const hasDoubleWow = twoHandsRef.current && wowHands.length >= 2;
-            const hasDoubleFingerHeart = twoHandsRef.current && fingerHeartHands.length >= 2;
-            const hasDoubleMiddleFinger = twoHandsRef.current && middleFingerHands.length >= 2;
-            const alphabetSpecialHands = hasDoubleWow
-              ? wowHands.slice(0, 2)
-              : hasDoubleFingerHeart
-                ? fingerHeartHands.slice(0, 2)
-                : hasDoubleMiddleFinger
-                  ? middleFingerHands.slice(0, 2)
-                  : fingerHeartHands.slice(0, 1);
-            const useOneHand =
-              numberModeRef.current ||
-              (!customModeRef.current && !twoHandsRef.current) ||
-              (alphabetModeRef.current &&
-                !hasDoubleWow &&
-                !hasDoubleFingerHeart &&
-                !hasDoubleMiddleFinger);
-            const usable =
-              customModeRef.current
-                ? recognitionHands
-                    .filter((hand): hand is TrackedHand => Array.isArray(hand.landmarks) && hand.landmarks.length >= 21)
-                    .slice(0, 2)
-                : alphabetModeRef.current && alphabetSpecialHands.length > 0
-                  ? alphabetSpecialHands
-                  : useOneHand
-                      ? [recognitionHands.reduce<TrackedHand | null>(
-                        (best, hand) => (!best || hand.confidence > best.confidence ? hand : best),
-                        null,
-                      )].filter((hand): hand is TrackedHand => hand !== null)
-                    : recognitionHands;
+          const activeIds = new Set<string>();
+          if (customModeRef.current) {
+            // Show all tracked hands as active candidates during custom capture/recognition.
+            for (const hand of usable) activeIds.add(hand.id);
+          } else if (sign?.hands === 1) {
+            const match = usable.find((hand) => hand.side === sign.side) ?? usable[0];
+            if (match) activeIds.add(match.id);
+          } else if (sign?.hands === 2) {
+            for (const hand of usable) activeIds.add(hand.id);
+          }
 
-            const landmarkFrame = {
-              t: now,
-              hands: usable.map((hand) => ({
+          // One draw per camera frame (the loop already runs once per new
+          // frame), so the skeleton moves with the video instead of
+          // skipping frames whenever frame timing jitters around 33 ms.
+          drawOverlay(canvas, video, usable, activeIds);
+          applyZoom(usable, now);
+
+          if (ringRef.current) {
+            ringRef.current.style.setProperty("--hold", result.progress.toFixed(3));
+          }
+
+          if (result.locked && sign && result.locked === sign.id) {
+            if (customModeRef.current) streamRef.current.consumeLock();
+            onLockRef.current(sign);
+          }
+
+          if (customModeRef.current) {
+            onCaptureFrameRef.current?.(frameHands.length > 0 ? frameHands : null, now);
+          }
+
+          frames += 1;
+          if (now - fpsWindowStart >= 1000) {
+            const fps = Math.round((frames * 1000) / (now - fpsWindowStart));
+            frames = 0;
+            fpsWindowStart = now;
+            publish({ fps });
+          }
+
+          if (now - lastUi > 100) {
+            lastUi = now;
+
+            const handCandidates: HandCandidate[] = usable.map((hand) => {
+              const practiceMode = alphabetModeRef.current || numberModeRef.current || customModeRef.current;
+              const gesture = practiceMode
+                ? (sign?.gesture ?? null)
+                : isGestureId(hand.gesture)
+                  ? hand.gesture
+                  : null;
+              return {
                 id: hand.id,
                 side: hand.side,
-                gesture: hand.gesture,
-                confidence: hand.confidence,
-                landmarks: hand.landmarks,
-              })),
-            };
-            // Custom mode: up to two hands' landmarks, copied once per frame and
-            // shared by the matcher window and the capture recorder.
-            const frameHands: Landmark[][] = customModeRef.current
-              ? usable
-                  .slice(0, 2)
-                  .map((hand) => hand.landmarks)
-                  .filter((landmarks): landmarks is Landmark[] => Array.isArray(landmarks) && landmarks.length >= 21)
-                  .map((landmarks) => landmarks.map((p) => ({ ...p })))
-              : [];
-            let sign: SignResult | null;
-            if (alphabetModeRef.current && alphabetSpecialHands.length > 0) {
-              sign = signRecognizerRef.current.recognize([landmarkFrame]);
-            } else if (customModeRef.current) {
-              const match = streamRef.current.push(
-                frameHands, now, customGesturesRef.current, customConfidenceRef.current, capturingRef.current,
-              );
-              const primary = usable[0];
-              sign = match
-                ? {
-                    id: `custom-${match.id}`,
-                    label: match.label,
-                    phrase: match.label,
-                    gesture: "Custom_Gesture" as GestureId,
-                    hands: match.hands,
-                    side: match.hands === 1 ? primary?.side : undefined,
-                    confidence: match.confidence,
-                    model: match.hands === 2 ? "custom-landmarks-2h" : "custom-landmarks",
-                  }
-                : null;
-            } else if (numberModeRef.current) {
-              const hand = usable[0];
-              const numberResult = classifyASLNumberWithConfidence(hand?.landmarks ?? null);
-              const number = numberResult?.value;
-              sign = numberResult
-                ? {
-                    id: `asl-number-${number}`,
-                    label: String(number),
-                    phrase: String(number),
-                    gesture: `ASL_NUMBER_${number}` as GestureId,
-                    hands: 1,
-                    side: hand?.side,
-                    confidence: numberResult.confidence,
-                    model: "asl-number-landmarks",
-                  }
-                : null;
-            } else if (alphabetModeRef.current) {
-              const hand = usable[0];
-              const letter = alphabetClassifierRef.current?.classify(hand?.landmarks, hand?.side);
-              sign = letter
-                ? {
-                    id: `asl-${letter.letter}`,
-                    label: letter.letter,
-                    phrase: letter.letter,
-                    gesture: `ASL_${letter.letter}` as GestureId,
-                    hands: 1,
-                    side: letter.side,
-                    confidence: letter.confidence,
-                    model: alphabetModelRef.current === "pretrained" ? "asl-landmark-mlp" : "asl-landmarks-knn",
-                  }
-                : null;
-            } else {
-              // The current local recognizer only uses the newest frame. Avoid
-              // copying and filtering the rolling landmark buffer on every tick.
-              sign = signRecognizerRef.current.recognize([landmarkFrame]);
-            }
-            const result = signStabilizerRef.current.push(
-              sign ? { sign: sign.id, confidence: sign.confidence } : null,
-              now,
-              // A pair is easier to form by accident, so give it a longer hold.
-              sign?.hands === 2 ? Math.max(dwellRef.current, 500) : dwellRef.current,
-              customModeRef.current ? customConfidenceRef.current : undefined,
-            );
+                gesture,
+                label: practiceMode
+                  ? sign?.label ??
+                    (customModeRef.current
+                      ? "No custom gesture"
+                      : numberModeRef.current
+                        ? "No number"
+                        : "No letter")
+                  : gesture
+                    ? (phraseForGesture(gesture)?.label ?? "Gesture")
+                    : "No gesture",
+                confidence: practiceMode ? (sign?.confidence ?? 0) : hand.confidence,
+              };
+            });
 
-            const activeIds = new Set<string>();
-            if (customModeRef.current) {
-              // Show all tracked hands as active candidates during custom capture/recognition.
-              for (const hand of usable) activeIds.add(hand.id);
-            } else if (sign?.hands === 1) {
-              const match = usable.find((hand) => hand.side === sign.side) ?? usable[0];
-              if (match) activeIds.add(match.id);
-            } else if (sign?.hands === 2) {
-              for (const hand of usable) activeIds.add(hand.id);
-            }
-
-            // One draw per camera frame (the loop already runs once per new
-            // frame), so the skeleton moves with the video instead of
-            // skipping frames whenever frame timing jitters around 33 ms.
-            drawOverlay(canvas, video, usable, activeIds);
-            applyZoom(usable);
-
-            if (ringRef.current) {
-              ringRef.current.style.setProperty("--hold", result.progress.toFixed(3));
-            }
-
-            if (result.locked && sign && result.locked === sign.id) {
-              if (customModeRef.current) streamRef.current.consumeLock();
-              onLockRef.current(sign);
-            }
-
-            if (customModeRef.current) {
-              onCaptureFrameRef.current?.(frameHands.length > 0 ? frameHands : null);
-            }
-
-            frames += 1;
-            if (now - fpsWindowStart >= 1000) {
-              const fps = Math.round((frames * 1000) / (now - fpsWindowStart));
-              frames = 0;
-              fpsWindowStart = now;
-              publish({ fps });
-            }
-
-            if (now - lastUi > 100) {
-              lastUi = now;
-
-              const handCandidates: HandCandidate[] = usable.map((hand) => {
-                const practiceMode = alphabetModeRef.current || numberModeRef.current || customModeRef.current;
-                const gesture = practiceMode
-                  ? (sign?.gesture ?? null)
-                  : isGestureId(hand.gesture)
-                    ? hand.gesture
-                    : null;
-                return {
-                  id: hand.id,
-                  side: hand.side,
-                  gesture,
-                  label: practiceMode
-                    ? sign?.label ??
-                      (customModeRef.current
-                        ? "No custom gesture"
-                        : numberModeRef.current
-                          ? "No number"
-                          : "No letter")
-                    : gesture
-                      ? (phraseForGesture(gesture)?.label ?? "Gesture")
-                      : "No gesture",
-                  confidence: practiceMode ? (sign?.confidence ?? 0) : hand.confidence,
-                };
-              });
-
-              const combo: SignCandidate | null =
-                sign && sign.hands === 2
-                  ? {
-                      id: sign.id,
-                      label: sign.label,
-                      phrase: sign.phrase,
-                      confidence: sign.confidence,
-                      hands: 2,
-                    }
-                  : null;
-
-              const signCandidate: SignCandidate | null = sign
+            const combo: SignCandidate | null =
+              sign && sign.hands === 2
                 ? {
                     id: sign.id,
                     label: sign.label,
                     phrase: sign.phrase,
                     confidence: sign.confidence,
-                    hands: sign.hands,
-                    side: sign.side,
+                    hands: 2,
                   }
                 : null;
 
-              const message =
-                alphabetModeRef.current && alphabetErrorRef.current
-                  ? "ASL alphabet data could not load. Turn alphabet mode off and retry."
-                  : alphabetModeRef.current && !alphabetClassifierRef.current
-                    ? "Loading ASL alphabet data…"
-                    : customModeRef.current && customGesturesRef.current.length === 0
-                      ? "Record a custom gesture, then hold it to trigger its phrase"
-                    : usable.length === 0
-                  ? "Show your hand to the camera"
-                  : sign
-                    ? result.repeatWaitMs > 0
-                      ? `Same signal — repeats in ${(result.repeatWaitMs / 1000).toFixed(1)}s`
-                      : customModeRef.current
-                        ? "Hold the custom gesture to say its phrase"
-                        : alphabetModeRef.current || numberModeRef.current
-                        ? `Hold the ${numberModeRef.current ? "number" : "letter"} to add it`
-                        : "Hold to lock the phrase"
+            const signCandidate: SignCandidate | null = sign
+              ? {
+                  id: sign.id,
+                  label: sign.label,
+                  phrase: sign.phrase,
+                  confidence: sign.confidence,
+                  hands: sign.hands,
+                  side: sign.side,
+                }
+              : null;
+
+            const message =
+              alphabetModeRef.current && alphabetErrorRef.current
+                ? "ASL alphabet data could not load. Turn alphabet mode off and retry."
+                : alphabetModeRef.current && !alphabetClassifierRef.current
+                  ? "Loading ASL alphabet data…"
+                  : customModeRef.current && customGesturesRef.current.length === 0
+                    ? "Record a custom gesture, then hold it to trigger its phrase"
+                  : usable.length === 0
+                ? "Show your hand to the camera"
+                : sign
+                  ? result.repeatWaitMs > 0
+                    ? `Same signal — repeats in ${(result.repeatWaitMs / 1000).toFixed(1)}s`
                     : customModeRef.current
-                      ? "Show a recorded custom gesture"
-                    : usable.length >= 2
-                      ? "Two hands — no matching pair"
-                      : "Show a starter gesture";
+                      ? "Hold the custom gesture to say its phrase"
+                      : alphabetModeRef.current || numberModeRef.current
+                      ? `Hold the ${numberModeRef.current ? "number" : "letter"} to add it`
+                      : "Hold to lock the phrase"
+                  : customModeRef.current
+                    ? "Show a recorded custom gesture"
+                  : usable.length >= 2
+                    ? "Two hands — no matching pair"
+                    : "Show a starter gesture";
 
-              const repeatWaitMs = Math.round(result.repeatWaitMs);
-              // Re-render the camera panel only when something visible changed
-              // (percentages are shown rounded, so compare them rounded).
-              const pct = (value: number) => Math.round(value * 100);
-              const uiKey = [
-                handCandidates.map((h) => `${h.id}:${h.side}:${h.gesture}:${h.label}:${pct(h.confidence)}`).join(","),
-                combo ? `${combo.id}:${pct(combo.confidence)}` : "",
-                signCandidate ? `${signCandidate.id}:${pct(signCandidate.confidence)}:${signCandidate.side}` : "",
-                Math.ceil(repeatWaitMs / 100),
+            const repeatWaitMs = Math.round(result.repeatWaitMs);
+            // Re-render the camera panel only when something visible changed
+            // (percentages are shown rounded, so compare them rounded).
+            const pct = (value: number) => Math.round(value * 100);
+            const uiKey = [
+              handCandidates.map((h) => `${h.id}:${h.side}:${h.gesture}:${h.label}:${pct(h.confidence)}`).join(","),
+              combo ? `${combo.id}:${pct(combo.confidence)}` : "",
+              signCandidate ? `${signCandidate.id}:${pct(signCandidate.confidence)}:${signCandidate.side}` : "",
+              Math.ceil(repeatWaitMs / 100),
+              message,
+            ].join("|");
+            if (uiKey !== lastUiKey) {
+              lastUiKey = uiKey;
+              publish({
+                hands: handCandidates,
+                combo,
+                sign: signCandidate,
+                repeatWaitMs,
                 message,
-              ].join("|");
-              if (uiKey !== lastUiKey) {
-                lastUiKey = uiKey;
-                publish({
-                  hands: handCandidates,
-                  combo,
-                  sign: signCandidate,
-                  repeatWaitMs,
-                  message,
-                  state: "ready",
-                });
-              }
+                state: "ready",
+              });
             }
-          } catch {
-            // A single bad frame should never kill the loop.
           }
-        }
-
-        schedule(tick);
-      };
-
-      schedule(tick);
+          return usable.length > 0 || capturingRef.current;
+        },
+      });
     };
 
     void start();
 
     return () => {
       cancelled = true;
-      if (frameHandle !== null) {
-        if (usingVideoFrame) {
-          (
-            video as HTMLVideoElement & { cancelVideoFrameCallback?: (id: number) => void }
-          ).cancelVideoFrameCallback?.(frameHandle);
-        } else {
-          cancelAnimationFrame(frameHandle);
-        }
-      }
+      stopLoop?.();
+      scanner.close();
       stopCamera?.();
       trackerRef.current.reset();
       streamRef.current.reset();
       signStabilizerRef.current.reset();
-      zoomRef.current = { cx: 0.5, cy: 0.5, z: 1, primed: false };
+      zoomRef.current = { cx: 0.5, cy: 0.5, z: 1, at: 0, lastSeen: 0 };
       if (stageRef.current) stageRef.current.style.transform = "";
       if (ringRef.current) ringRef.current.style.setProperty("--hold", "0");
     };

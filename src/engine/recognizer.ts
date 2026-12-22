@@ -34,7 +34,7 @@ let lastTimestamp = 0;
 const MODEL_PATH = "/models/gesture_recognizer.task";
 const WASM_PATH = "/mediapipe/wasm";
 
-async function createRecognizer(): Promise<GestureRecognizer> {
+export async function createRecognizer(delegates = preferredDelegates()): Promise<GestureRecognizer> {
   const fileset = await FilesetResolver.forVisionTasks(WASM_PATH);
 
   const baseOptions = (delegate: "GPU" | "CPU") => ({
@@ -51,7 +51,6 @@ async function createRecognizer(): Promise<GestureRecognizer> {
 
   quietMediaPipeLogs();
   // GPU first unless ?delegate=cpu; older GPUs / some drivers fail on GPU.
-  const delegates = preferredDelegates();
   let lastError: unknown;
   for (const delegate of delegates) {
     try {
@@ -103,7 +102,7 @@ export function disposeRecognizer() {
  */
 export function detect(
   recognizer: GestureRecognizer,
-  video: HTMLVideoElement,
+  video: HTMLVideoElement | ImageBitmap,
   timestampMs: number,
 ): RecognizerFrame {
   const timestamp = Math.max(timestampMs, lastTimestamp + 1);
