@@ -1,0 +1,135 @@
+.talk {
+  --size:1.45rem;
+  min-height:calc(100dvh - 83px);
+  display:flow-root;
+  background:var(--page);
+  color:var(--ink);
+  font: 500 1rem/1.45 var(--font-plex),sans-serif;
+  padding-bottom:30px;
+}
+.talk[data-large=true] { --size:2rem }
+.talk *:focus-visible { outline:3px solid var(--accent-ink); outline-offset:3px }
+.talk-width { width:min(1180px,92%);margin-inline:auto }
+.talk :is(button,a,h2,.talk-row,.talk-between,.camera-tools,.cam-state,.privacy,.stage-top,footer,.talk-title) {
+  display:flex;align-items:center;gap:10px
+}
+.talk :is(.talk-between,.stage-top,.talk-title,footer) {justify-content:space-between}
+.talk svg {width:21px;height:21px;flex:none;stroke-width:2}
+.talk button,.talk a {justify-content:center;min-height:44px;min-width:44px;border-radius:14px;font-weight:600;cursor:pointer;transition:background .16s,transform .16s}
+.talk button:disabled {cursor:default;opacity:.56}
+.talk button:enabled:hover {background:var(--hover)}
+.talk button:enabled:active {transform:scale(.97)}
+.talk-title {margin:32px 0 24px}
+.talk h1 {font-size:clamp(2rem,3.2vw,2.8rem);line-height:1.15;letter-spacing:-.045em;font-weight:700}
+.talk-title p {margin-top:8px;color:var(--dim);font-size:1.09rem;font-weight:400}
+.talk .outline-btn {border:1px solid var(--outline);background:var(--surface);padding:0 17px;min-height:46px}
+.talk .end-btn {color:var(--danger)}
+.talk-grid {display:grid;grid-template-columns:1.22fr 1fr;gap:22px;align-items:start}
+.talk-card {border-radius:26px;border:1px solid var(--edge);background:var(--surface);box-shadow:var(--shadow);min-width:0}
+.camera-card {padding:14px;align-self:stretch;display:flex;flex-direction:column}
+.talk-stage {position:relative;isolation:isolate;border-radius:18px;overflow:hidden;aspect-ratio:1.69;flex:auto;background:#121212;color:white}
+.talk-stage :is(video,canvas,img){position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.talk-stage img {object-fit:cover;object-position:center bottom;background:var(--art)}
+.talk-stage[data-selfie=true] :is(video,canvas) {transform:scaleX(-1)}
+.stage-top {position:absolute;inset:14px 14px auto;z-index:1}
+.talk .cam-state,.watching {background:#211b16e8;border-radius:24px;padding:8px 14px;font-size:.9rem;font-weight:600}
+.cam-state i {width:9px;height:9px;border-radius:100%;background:#d6d3cf}
+.cam-state[data-ready=true] i {background:var(--orange)}
+.talk .stage-top button {border-radius:50%;background:var(--surface);color:var(--ink);box-shadow:0 2px 10px #15110d22}
+.talk .stage-top button:hover {background:var(--badge)}
+.stage-note {position:absolute;inset:0;display:grid;place-content:center;justify-items:center;text-align:center;padding:60px 22px 16px;gap:12px;background:#161310cc}
+.watching {position:absolute;bottom:10px;left:50%;transform:translateX(-50%);width:max-content;max-width:95%;text-align:center}
+.camera-tools {margin:16px 4px 12px}
+.talk .camera-tools button {min-height:54px}
+.talk .primary,.talk .listen {background:var(--orange);color:var(--on-orange);padding:0 22px;min-height:46px;font-weight:600}
+.talk .primary:enabled:hover {background:var(--orange-hover)}
+.camera-tools .primary {flex:1;font-size:1.1rem}
+.talk .privacy {justify-content:center;gap:6px;font-weight:400;color:var(--dim);font-size:.9rem;margin-bottom:3px}
+.privacy svg {width:17px;color:var(--accent-ink)}
+.talk-pair {display:grid;gap:18px;min-width:0;align-self:stretch;grid-template-rows:1fr 1fr}
+.talk-pair section {display:flex;flex-direction:column;gap:10px;padding:20px 24px}
+.sign-card {background:var(--tint);border-color:var(--tint-edge)}
+.reply-card {background:var(--surface);border-color:var(--edge)}
+.talk h2 {font-size:1.24rem;font-weight:700;letter-spacing:-.025em}
+.talk h2 span {display:grid;place-items:center;width:39px;height:39px;border-radius:13px;background:var(--badge);color:var(--accent-ink);flex:none}
+.reply-card h2 span {background:var(--raised);color:var(--ink)}
+.talk .auto,.talk .type-btn {font-size:.92rem;gap:8px;padding-inline:4px;white-space:nowrap}
+.auto i {display:flex;align-items:center;padding:3px;background:#77736e;border-radius:30px;width:39px;height:23px}
+.auto i:after {content:"";background:white;width:17px;height:17px;border-radius:100%}
+.auto[aria-checked=true] i {background:var(--orange);justify-content:flex-end}
+.talk .talk-pair .talk-row {gap:1px}
+.talk-pair textarea,.talk .caption {width:100%;flex:1;resize:vertical;min-height:68px;background:none;border:0;font:400 var(--size)/1.35 var(--font-atkinson),sans-serif;padding:4px;overflow-wrap:anywhere;border-radius:6px}
+.talk-pair textarea::placeholder,.caption span {color:var(--dim);opacity:1}
+.talk-pair textarea:focus {background:var(--raised)}
+.talk .listen {background:var(--ink);color:var(--surface)}
+.talk .listen:enabled:hover {background:var(--orange-hover);color:var(--on-orange)}
+.talk-pair small,.last-message,.reply-card p {font-size:.92rem;color:var(--dim);overflow-wrap:anywhere}
+.last-message:empty {display:none}
+.talk-pair form {display:grid;gap:10px;flex:1}
+.talk-pair form button {justify-self:end}
+.talk .quick {display:flex;align-items:center;gap:22px;padding:21px 24px;margin-top:22px}
+.quick h2 {font-size:1.09rem;white-space:nowrap}
+.quick h2 svg {color:var(--accent-ink);fill:var(--orange)}
+.quick div {display:flex;gap:9px;flex-wrap:wrap}
+.quick button {padding:0 17px;border-radius:30px;background:var(--raised);border:1px solid var(--edge);font-size:.98rem}
+.quick button:hover:enabled {color:var(--accent-ink);background:var(--tint)}
+.talk footer {color:var(--dim);font-size:.92rem;margin:14px 3px 0;font-weight:400}
+.talk footer button,.talk dialog a,.turn button {color:var(--accent-ink);white-space:nowrap}
+.talk footer svg {width:16px}
+.talk dialog {margin:auto;width:min(480px,92vw);max-height:82dvh;padding:24px;border-radius:24px;background:var(--surface);color:var(--ink);box-shadow:0 18px 80px #15110d33}
+.talk dialog::backdrop {background:#15110d99}
+.talk dialog.expanded[open] {display:flex;flex-direction:column;width:96vw;height:94dvh;max-height:94dvh;background:var(--surface)}
+.talk .expanded .caption {font-size:clamp(2rem,6vw,5rem);margin-block:20px;overflow:auto}
+.talk .last-message:not(:empty) {font:700 1.2rem/1.3 var(--font-atkinson),sans-serif}
+.talk[data-large=true] .last-message:not(:empty) {font-size:1.75rem}
+.talk .last-message p {font-size:1rem;color:var(--danger)}
+.talk dialog p {margin-block:14px;color:var(--dim)}
+.talk dialog .auto {justify-content:space-between;width:100%;font-size:1.1rem}
+.talk dialog input {width:100%;padding:12px;border:1px solid var(--outline);border-radius:12px;margin-bottom:12px}
+.talk dialog .primary {width:100%;margin-bottom:8px}
+.word-list {display:flex;flex-wrap:wrap;gap:7px}
+.word-list span,.turn {background:var(--tint);border-radius:12px;padding:7px 12px}
+.turn {margin-bottom:12px;overflow-wrap:anywhere}
+.talk .turn p {margin:4px 0;font-size:1.2rem}
+@media(max-width:1080px) {
+  .talk-grid {grid-template-columns:1.08fr 1fr;gap:14px}
+  .talk-pair section {padding:14px}
+  .talk .quick {align-items:flex-start;flex-direction:column;gap:12px}
+  .talk h2 {font-size:1.08rem}
+  .talk .talk-between {gap:4px}
+  .talk .talk-stage {max-height:420px}
+  .talk .talk-stage img {object-fit:contain}
+}
+@media(max-width:880px) {
+  .talk-width {width:min(640px,94%)}
+  .talk-grid {grid-template-columns:1fr}
+  .talk-pair {grid-template-rows:auto;gap:14px}
+  .talk-title {margin:20px 0 16px;flex-wrap:wrap}
+  .talk-title p {font-size:1rem}
+  .talk .quick {padding:15px;margin-top:14px}
+  .quick button {padding:0 13px}
+  .talk footer {flex-wrap:wrap;gap:0}
+  .talk-stage {aspect-ratio:16/9;min-height:210px}
+}
+@media(max-width:540px) {
+  .talk-title h1 {font-size:1.75rem}
+  .talk-title p {margin-top:4px}
+  .talk-title .outline-btn {font-size:.9rem;padding-inline:10px}
+  .talk-title {margin-top:14px}
+  .camera-card {padding:8px}
+  .talk .camera-tools {margin:8px 0;gap:6px}
+  .talk .camera-tools button {min-height:48px;font-size:.96rem;padding-inline:10px}
+  .stage-top {inset:7px 8px auto}
+  .talk .cam-state {font-size:.8rem;padding:6px 10px}
+  .talk .privacy {font-size:.81rem}
+  .talk .talk-between {flex-wrap:wrap}
+  .talk-pair section {gap:5px}
+  .talk .talk-pair h2 {font-size:1rem;gap:6px}
+  .talk .talk-pair h2 span {width:30px;height:30px;border-radius:10px}
+  .talk .auto,.talk .type-btn {font-size:.82rem;gap:5px}
+  .talk-pair .primary,.talk-pair .listen {padding-inline:12px}
+  .talk-pair textarea,.talk .caption {min-height:58px;font-size:calc(var(--size) * .88)}
+}
+@media(prefers-reduced-motion:reduce) {
+  .talk button,.talk a {transition:none;transform:none!important}
+}

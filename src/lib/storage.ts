@@ -17,6 +17,10 @@ export type StoredCustomGesture = {
    * Kept as number[][] for IndexedDB/JSON safety.
    */
   frames: number[][];
+  /** Duration of the recorded motion (idle start/end trimmed). Absent on older recordings. */
+  durationMs?: number;
+  /** Median palm length (wrist→middle knuckle) in image units, to scale the wrist path. */
+  palmScale?: number;
   createdAt: number;
 };
 
@@ -101,7 +105,7 @@ export async function setCachedAudio(text: string, voice: string, blob: Blob): P
   }
 }
 
-export async function loadCustomGestures(): Promise<StoredCustomGesture[]> {
+export async function loadCustomGestures(): Promise<StoredCustomGesture[] | null> {
   try {
     const stored = await get<unknown[]>(CUSTOM_GESTURES_KEY, appStore);
     if (!Array.isArray(stored)) return [];
@@ -119,7 +123,17 @@ export async function loadCustomGestures(): Promise<StoredCustomGesture[]> {
           .filter((frame) => frame.length === 63 || frame.length === 126);
         if (frames.length === 0) continue;
         const hands: 1 | 2 = frames[0].length === 126 || raw.hands === 2 ? 2 : 1;
-        gestures.push({ id: raw.id, label: raw.label, hands, frames, createdAt });
+        const positive = (value: unknown) =>
+          typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+        gestures.push({
+          id: raw.id,
+          label: raw.label,
+          hands,
+          frames,
+          durationMs: positive(raw.durationMs),
+          palmScale: positive(raw.palmScale),
+          createdAt,
+        });
         continue;
       }
 
@@ -136,14 +150,16 @@ export async function loadCustomGestures(): Promise<StoredCustomGesture[]> {
     }
     return gestures;
   } catch {
-    return [];
+    // Never treat a failed read as an empty library that is safe to overwrite.
+    return null;
   }
 }
 
-export async function saveCustomGestures(gestures: StoredCustomGesture[]): Promise<void> {
+export async function saveCustomGestures(gestures: StoredCustomGesture[]): Promise<boolean> {
   try {
     await set(CUSTOM_GESTURES_KEY, gestures, appStore);
+    return true;
   } catch {
-    // Private mode / quota — gestures still work for the session.
+    return false;
   }
 }

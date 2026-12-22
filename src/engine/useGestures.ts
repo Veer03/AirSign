@@ -19,7 +19,7 @@ import { LocalStubRecognizer, type SignRecognizer, type SignResult } from "./sig
 import { HAND_CONNECTIONS, type Landmark } from "./landmarks";
 import { getASLAlphabetClassifier, type ASLAlphabetClassifier } from "./asl-alphabet";
 import { getPretrainedAlphabetClassifier } from "./asl-alphabet-pretrained";
-import { classifyCustomGesture } from "./custom-gesture-store";
+import { CustomGestureStream } from "./custom-gesture-stream";
 import type { StoredCustomGesture } from "@/lib/storage";
 
 /** Which letter classifier alphabet mode uses. Both share classify(points, side). */
@@ -50,11 +50,12 @@ export type UseGesturesOptions = {
   twoHands: boolean;
   /** Use the supplied fingerspelling dataset to recognize static ASL letters. */
   alphabetMode: boolean;
-  /** "knn" = Harshpal's dataset lookup (default); "pretrained" = online MLP. */
+  /** "pretrained" = online MLP (default); "knn" = Harshpal's dataset lookup. */
   alphabetModel?: AlphabetModel;
   numberMode: boolean;
   /** User-recorded custom gestures. Only active in custom mode. */
   customMode?: boolean;
+  capturing?: boolean;
   /** Confidence floor for matching a saved custom gesture. */
   customConfidence?: number;
   customGestures?: StoredCustomGesture[];
@@ -88,7 +89,6 @@ export type GestureRuntime = {
 };
 
 const CONNECTED = HAND_CONNECTIONS;
-const CUSTOM_CLASSIFY_INTERVAL_MS = 80;
 
 function drawOverlay(
   canvas: HTMLCanvasElement,
@@ -187,7 +187,7 @@ function unionBounds(hands: TrackedHand[]) {
 export function useGestures(options: UseGesturesOptions) {
   const { enabled, dwellMs, repeatMs, twoHands, alphabetMode, numberMode, onLock, videoRef, canvasRef, stageRef, ringRef } =
     options;
-  const alphabetModel: AlphabetModel = options.alphabetModel ?? "knn";
+  const alphabetModel: AlphabetModel = options.alphabetModel ?? "pretrained";
   const customMode = options.customMode ?? false;
   const customConfidence = options.customConfidence ?? 0.2;
   const customGestures = options.customGestures ?? [];
@@ -221,9 +221,8 @@ export function useGestures(options: UseGesturesOptions) {
   const trackerRef = useRef(new HandTracker());
   const signRecognizerRef = useRef<SignRecognizer>(new LocalStubRecognizer());
   const signStabilizerRef = useRef(new SignStabilizer(dwellMs, 2, ABORT_COOLDOWN_MS));
-  const customWindowRef = useRef<{ t: number; hands: Landmark[][] }[]>([]);
-  const customLastClassifyAtRef = useRef(0);
-  const customMatchRef = useRef<ReturnType<typeof classifyCustomGesture>>(null);
+  const streamRef = useRef(new CustomGestureStream());
+  const capturingRef = useRef(false);
   const zoomRef = useRef({ cx: 0.5, cy: 0.5, z: 1, primed: false });
 
   // This preference is read on every frame so changing the hidden switch
@@ -262,9 +261,8 @@ export function useGestures(options: UseGesturesOptions) {
     customModeRef.current = customMode;
     customConfidenceRef.current = customConfidence;
     customGesturesRef.current = customGestures;
-    customWindowRef.current = [];
-    customLastClassifyAtRef.current = 0;
-    customMatchRef.current = null;
+    capturingRef.current = Boolean(options.capturing);
+    streamRef.current.reset();
     signStabilizerRef.current.reset();
     if (!alphabetMode) {
       alphabetErrorRef.current = false;
@@ -290,7 +288,7 @@ export function useGestures(options: UseGesturesOptions) {
         },
       );
     }
-  }, [alphabetMode, alphabetModel, numberMode, customMode, customConfidence, customGestures, publish]);
+  }, [alphabetMode, alphabetModel, numberMode, customMode, options.capturing, customConfidence, customGestures, publish]);
 
   const applyZoom = useCallback(
     (hands: TrackedHand[]) => {
@@ -532,26 +530,9 @@ export function useGestures(options: UseGesturesOptions) {
             if (alphabetModeRef.current && alphabetSpecialHands.length > 0) {
               sign = signRecognizerRef.current.recognize([landmarkFrame]);
             } else if (customModeRef.current) {
-              if (frameHands.length > 0) {
-                customWindowRef.current.push({ t: now, hands: frameHands });
-                customWindowRef.current = customWindowRef.current.filter((f) => now - f.t <= 2400).slice(-48);
-              } else {
-                customWindowRef.current = [];
-                customLastClassifyAtRef.current = now;
-                customMatchRef.current = null;
-              }
-              if (
-                frameHands.length > 0 &&
-                now - customLastClassifyAtRef.current >= CUSTOM_CLASSIFY_INTERVAL_MS
-              ) {
-                customLastClassifyAtRef.current = now;
-                customMatchRef.current = classifyCustomGesture(
-                  customWindowRef.current.map((f) => f.hands),
-                  customGesturesRef.current,
-                  customConfidenceRef.current,
-                );
-              }
-              const match = customMatchRef.current;
+              const match = streamRef.current.push(
+                frameHands, now, customGesturesRef.current, customConfidenceRef.current, capturingRef.current,
+              );
               const primary = usable[0];
               sign = match
                 ? {
@@ -631,6 +612,7 @@ export function useGestures(options: UseGesturesOptions) {
             }
 
             if (result.locked && sign && result.locked === sign.id) {
+              if (customModeRef.current) streamRef.current.consumeLock();
               onLockRef.current(sign);
             }
 
@@ -768,6 +750,7 @@ export function useGestures(options: UseGesturesOptions) {
       }
       stopCamera?.();
       trackerRef.current.reset();
+      streamRef.current.reset();
       signStabilizerRef.current.reset();
       zoomRef.current = { cx: 0.5, cy: 0.5, z: 1, primed: false };
       if (stageRef.current) stageRef.current.style.transform = "";
