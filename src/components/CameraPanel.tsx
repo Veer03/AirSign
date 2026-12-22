@@ -215,11 +215,11 @@ function CameraSurface({
   }, [custom, enabled, captureCountdown, captureRecording, onCustomCaptureStatus]);
 
   const handleCaptureFrame = useCallback(
-    (hands: Landmark[][] | null) => {
+    (hands: Landmark[][] | null, now: number) => {
       // useGestures already snapshots landmarks for each video frame.
       latestLandmarksRef.current = hands;
       if (!custom || !captureRecording) return;
-      const now = performance.now();
+      if (now <= captureTimesRef.current[0]) return;
       if (hands?.length) {
         // Timestamps keep the saved motion at its real speed even when the
         // tracker drops blurred frames mid-movement.

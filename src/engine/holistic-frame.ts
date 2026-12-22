@@ -77,6 +77,21 @@ export function frameHasHand(frame: Float32Array): boolean {
   return !Number.isNaN(frame[LEFT_START * 3]) || !Number.isNaN(frame[RIGHT_START * 3]);
 }
 
+/** Keep the normal 1.5 s window. At low frame rates allow just enough
+ * extra history to form one model input, never more than 2.25 s. */
+export function appendWordFrame(
+  window: { t: number; frame: Float32Array }[],
+  t: number,
+  frame: Float32Array,
+  minimum: number,
+) {
+  window.push({ t, frame });
+  while (window.length > 120 || t - window[0].t > 2250 ||
+    (window.length > minimum && t - window[0].t > 1500)) {
+    window.shift();
+  }
+}
+
 /** Concatenate frames into one [T * 543 * 3] buffer for the model. */
 export function stackFrames(frames: Float32Array[]): Float32Array {
   const out = new Float32Array(frames.length * FRAME_VALUES);
